@@ -146,7 +146,8 @@ def broken_s3(init_broken_s3):
         pytest.param(
             "s3_read_before_first_get",
             "timeout",
-            "remote_filesystem_read_prefetch=0, use_reader_executor=1",
+            "remote_filesystem_read_prefetch=0, load_marks_asynchronously=0, "
+            "remote_filesystem_read_method='read', use_reader_executor=1",
             id="compact-reader-executor",
         ),
         pytest.param(
@@ -198,13 +199,12 @@ def test_select_s3_read_cancellation(cluster, broken_s3, stage, cancel, extra_se
             "enable_filesystem_cache=0, use_uncompressed_cache=0, use_query_condition_cache=0, "
             "use_page_cache_for_disks_without_file_cache=0, use_statistics_for_sum_avg_aggregation=0"
         )
-        if stage != "s3_read_before_retry_get":
+        if not compact and stage != "s3_read_before_retry_get":
             settings += (
                 ", allow_prefetched_read_pool_for_remote_filesystem=1, "
-                "remote_filesystem_read_method='threadpool'"
+                "remote_filesystem_read_method='threadpool', "
+                "remote_filesystem_read_prefetch=1, load_marks_asynchronously=1"
             )
-        if not compact and stage != "s3_read_before_retry_get":
-            settings += ", remote_filesystem_read_prefetch=1, load_marks_asynchronously=1"
         if extra_settings:
             settings += f", {extra_settings}"
         if cancel == "timeout":
