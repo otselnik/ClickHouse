@@ -33,7 +33,6 @@ namespace DB
 
 namespace FailPoints
 {
-    extern const char merge_tree_reader_pause_before_report_broken[];
     extern const char columns_cache_reader_pause_before_later_range[];
 }
 
@@ -104,7 +103,6 @@ MergeTreeReaderWide::MergeTreeReaderWide(
     }
     catch (...)
     {
-        FailPointInjection::pauseFailPoint(FailPoints::merge_tree_reader_pause_before_report_broken);
         if (!isRetryableException(std::current_exception()) && !isQueryCancellation(std::current_exception()))
             data_part_info_for_read->reportBroken();
         throw;
@@ -152,7 +150,6 @@ void MergeTreeReaderWide::prefetchBeginOfRange(Priority priority)
     }
     catch (...)
     {
-        FailPointInjection::pauseFailPoint(FailPoints::merge_tree_reader_pause_before_report_broken);
         if (!isRetryableException(std::current_exception()) && !isQueryCancellation(std::current_exception()))
             data_part_info_for_read->reportBroken();
         throw;
@@ -266,7 +263,6 @@ size_t MergeTreeReaderWide::readRows(
     }
     catch (...)
     {
-        FailPointInjection::pauseFailPoint(FailPoints::merge_tree_reader_pause_before_report_broken);
         if (!isRetryableException(std::current_exception()) && !isQueryCancellation(std::current_exception()))
             data_part_info_for_read->reportBroken();
 

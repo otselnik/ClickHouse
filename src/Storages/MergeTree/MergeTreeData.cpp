@@ -446,9 +446,6 @@ namespace ServerSetting
 
 namespace FailPoints
 {
-    extern const char load_data_part_before_metadata_read[];
-    extern const char merge_tree_outdated_parts_loading_cancelled[];
-    extern const char restore_part_before_metadata_read[];
     extern const char merge_tree_drop_all_data_pause_before_removing_parts[];
     extern const char claim_inject_stale_part_dir[];
     /// Pauses the asynchronous loading of outdated parts right before the next part is taken, so a
@@ -3565,7 +3562,6 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPart(
 
     try
     {
-        FailPointInjection::pauseFailPoint(FailPoints::load_data_part_before_metadata_read);
         fiu_do_on(FailPoints::merge_tree_load_part_io_error,
         {
             ErrnoException::throwWithErrno(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, EIO, "Injected I/O error while loading part {}", part_name);
@@ -4997,7 +4993,6 @@ void MergeTreeData::stopOutdatedAndUnexpectedDataPartsLoadingTask()
             outdated_data_parts_loading_canceled = true;
         }
 
-        FailPointInjection::pauseFailPoint(FailPoints::merge_tree_outdated_parts_loading_cancelled);
         outdated_data_parts_loading_task->deactivate();
         outdated_data_parts_cv.notify_all();
     }
@@ -11498,7 +11493,6 @@ MergeTreeData::MutableDataPartPtr MergeTreeData::loadPartRestoredFromBackup(cons
         part->version->setAndStoreCreationTID(Tx::NonTransactionalTID, nullptr);
         IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(*part->getDataPartStoragePtr(), "", IMergeTreeDataPart::getSystemColumnsToInvalidate(part->info), getContext()->getWriteSettings());
         in_local_step = false;
-        FailPointInjection::pauseFailPoint(FailPoints::restore_part_before_metadata_read);
         part->loadColumnsChecksumsIndexes(/* require_columns_checksums= */ false, /* check_consistency= */ true);
         fiu_do_on(FailPoints::restore_part_inject_no_space_error,
         {

@@ -51,7 +51,6 @@ namespace MergeTreeSetting
 
 namespace FailPoints
 {
-    extern const char merge_tree_sink_after_commit_part[];
     extern const char merge_tree_sink_on_start_random_sleep[];
 }
 
@@ -510,9 +509,6 @@ std::vector<std::string> MergeTreeSink::commitPart(MergeTreeMutableDataPartPtr &
         storage.renameTempPartAndAdd(part, transaction, lock, /*rename_in_transaction=*/ false);
         transaction.commit(lock);
     }
-
-    if (context->getCurrentTransaction())
-        FailPointInjection::pauseFailPoint(FailPoints::merge_tree_sink_after_commit_part);
 
     return {};
 }

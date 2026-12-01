@@ -1,5 +1,4 @@
 #include <Storages/MergeTree/UniqueKey/UniqueKeyDenseIndexOps.h>
-#include <Common/FailPoint.h>
 
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
@@ -39,12 +38,6 @@ namespace ProfileEvents
 
 namespace DB
 {
-
-namespace FailPoints
-{
-    extern const char unique_key_sst_force_corruption[];
-    extern const char unique_key_before_index_rebuild[];
-}
 
 namespace ErrorCodes
 {
@@ -92,11 +85,6 @@ DenseIndexSSTStatus classifyDenseIndexSST(
         auto reader = openSSTReaderFromStorage(storage, SSTIndexWriter::FILE_NAME, read_settings);
 
         auto verify_status = reader->verifyChecksum();
-        fiu_do_on(FailPoints::unique_key_sst_force_corruption,
-        {
-            reason = "Injected SST corruption";
-            return DenseIndexSSTStatus::Corrupt;
-        });
         if (!verify_status.ok())
         {
             reason = "checksum verify failed: " + verify_status.ToString();
@@ -238,7 +226,6 @@ void UniqueKeyDenseIndexOps::ensureValidDenseIndex(MutableDataPartPtr & part, bo
     {
 #if USE_ROCKSDB
         Stopwatch rebuild_watch;
-        FailPointInjection::pauseFailPoint(FailPoints::unique_key_before_index_rebuild);
         Block accumulated = readUniqueKeyColumns(data, part, metadata_snapshot, uk_names);
         if (accumulated.rows() == 0)
             throw Exception(ErrorCodes::CORRUPTED_DATA,

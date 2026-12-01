@@ -68,8 +68,6 @@ namespace ErrorCodes
 
 namespace FailPoints
 {
-    extern const char check_data_part_before_serialization_read[];
-    extern const char check_data_part_before_projection_read[];
     extern const char check_data_part_retryable_error[];
 }
 
@@ -297,7 +295,6 @@ static IMergeTreeDataPart::Checksums checkDataPart(
     {
         try
         {
-            FailPointInjection::pauseFailPoint(FailPoints::check_data_part_before_serialization_read);
             auto serialization_file = read_file(data_part_storage, IMergeTreeDataPart::SERIALIZATION_FILE_NAME);
             serialization_infos = SerializationInfoByName::readJSON(columns_txt, *serialization_file);
         }
@@ -484,7 +481,6 @@ static IMergeTreeDataPart::Checksums checkDataPart(
         try
         {
             bool noop = false;
-            FailPointInjection::pauseFailPoint(FailPoints::check_data_part_before_projection_read);
             auto projection_storage = data_part_storage.getProjection(projection_file);
 
             /// A projection part that failed to load before its columns were set (e.g. because of a
