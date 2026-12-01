@@ -689,10 +689,6 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(
     read_settings.remote_fs_settings.checkQueryReadCancellation();
     checking_request_cancellation = false;
 
-    ProfileEvents::increment(ProfileEvents::S3GetObject);
-    if (client_ptr->isClientForDisk())
-        ProfileEvents::increment(ProfileEvents::DiskS3GetObject);
-
     /// Simulate a real `ExpiredToken` error returned from S3, used by integration tests for
     /// the credentials refresh callback path in `processException`. Unlike
     /// `s3_read_buffer_throw_expired_token` (which is gated by `if (impl)` in `nextImpl` and
@@ -705,6 +701,10 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(
             Aws::S3::S3Errors::UNKNOWN,
             "Unable to parse ExceptionName: ExpiredToken Message: The provided token has expired.");
     });
+
+    ProfileEvents::increment(ProfileEvents::S3GetObject);
+    if (client_ptr->isClientForDisk())
+        ProfileEvents::increment(ProfileEvents::DiskS3GetObject);
 
     /// Measures time-to-first-byte: just the GetObject API call, not data transfer.
     /// Each sendRequest call is logged individually, unlike HDFS/Local which aggregate.

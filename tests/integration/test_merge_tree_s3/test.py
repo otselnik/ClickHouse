@@ -386,14 +386,15 @@ def test_select_s3_cancel_before_async_marks_load(cluster):
         node.query(f"DROP TABLE IF EXISTS {cache_name} SYNC")
 
 @pytest.mark.parametrize(
-    "stage, cancel, extra_settings",
+    "stage, cancel, extra_settings, retry_error",
     [
-        pytest.param("s3_read_before_first_get", "kill", "", id="wide-async-marks"),
+        pytest.param("s3_read_before_first_get", "kill", "", None, id="wide-async-marks"),
         pytest.param(
             "s3_read_before_first_get",
             "timeout",
             "remote_filesystem_read_prefetch=0, load_marks_asynchronously=0, "
             "remote_filesystem_read_method='read', use_reader_executor=1",
+            None,
             id="compact-reader-executor",
         ),
         pytest.param(
@@ -401,12 +402,22 @@ def test_select_s3_cancel_before_async_marks_load(cluster):
             "kill",
             "remote_filesystem_read_prefetch=0, load_marks_asynchronously=0, "
             "allow_prefetched_read_pool_for_remote_filesystem=0, remote_filesystem_read_method='read'",
+            "SlowDown",
             id="after-outer-backoff",
+        ),
+        pytest.param(
+            "s3_read_before_retry_get",
+            "kill",
+            "remote_filesystem_read_prefetch=0, load_marks_asynchronously=0, "
+            "allow_prefetched_read_pool_for_remote_filesystem=0, remote_filesystem_read_method='read'",
+            "ExpiredToken",
+            id="after-injected-expired-token",
         ),
         pytest.param(
             "merge_tree_read_after_refine",
             "kill",
             "use_skip_indexes=1, use_skip_indexes_on_data_read=1, use_indexes_refiner_in_read_pools=1",
+            None,
             id="refine-prefetched",
         ),
         pytest.param(
@@ -414,11 +425,12 @@ def test_select_s3_cancel_before_async_marks_load(cluster):
             "timeout",
             "use_skip_indexes=1, use_skip_indexes_on_data_read=1, use_indexes_refiner_in_read_pools=1, "
             "filesystem_prefetch_max_memory_usage=1",
+            None,
             id="refine-prefetch-rejected",
         ),
     ],
 )
-def test_select_s3_read_cancellation(cluster, broken_s3, stage, cancel, extra_settings):
+def test_select_s3_read_cancellation(cluster, broken_s3, stage, cancel, extra_settings, retry_error):
     node = cluster.instances["node"]
     table = f"s3_read_cancellation_{uuid.uuid4().hex}"
     query_id = uuid.uuid4().hex
@@ -435,7 +447,7 @@ def test_select_s3_read_cancellation(cluster, broken_s3, stage, cancel, extra_se
             f"INSERT INTO {table} SELECT toDate('2020-01-01'), number, toString(number) FROM numbers(4096)"
         )
         node.query("SYSTEM DROP MARK CACHE")
-        if stage == "s3_read_before_retry_get":
+        if retry_error == "SlowDown":
             # The disk has no SDK retries, so one mock response reaches the outer retry loop.
             broken_s3.setup_at_object_get(count=1, action="slow_down")
 
@@ -445,7 +457,7 @@ def test_select_s3_read_cancellation(cluster, broken_s3, stage, cancel, extra_se
             "enable_filesystem_cache=0, use_uncompressed_cache=0, use_query_condition_cache=0, "
             "use_page_cache_for_disks_without_file_cache=0, use_statistics_for_sum_avg_aggregation=0"
         )
-        if not compact and stage != "s3_read_before_retry_get":
+        if not compact and retry_error is None:
             settings += (
                 ", allow_prefetched_read_pool_for_remote_filesystem=1, "
                 "remote_filesystem_read_method='threadpool', "
@@ -461,27 +473,32 @@ def test_select_s3_read_cancellation(cluster, broken_s3, stage, cancel, extra_se
             "ProfileEvents['BackgroundLoadingMarksTasks'], ProfileEvents['ReaderExecutorSourceRequests']"
         )
         query_filter = f"WHERE query_id='{query_id}'"
-        node.query(f"SYSTEM ENABLE FAILPOINT {stage}")
-        request = node.get_query_request(
-            f"SELECT sum(id) FROM {table}{predicate} SETTINGS {settings}",
-            query_id=query_id,
-            timeout=90,
-        )
+        failpoints = [stage]
+        if retry_error == "ExpiredToken":
+            failpoints.append("s3_send_request_throw_expired_token")
         try:
-            node.query(f"SYSTEM WAIT FAILPOINT {stage} PAUSE", timeout=60)
-            if cancel == "kill":
-                node.query(f"KILL QUERY {query_filter} ASYNC")
-            assert_eq_with_retry(
-                node, f"SELECT is_cancelled FROM system.processes {query_filter}", "1"
+            for failpoint in failpoints:
+                node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+            request = node.get_query_request(
+                f"SELECT sum(id) FROM {table}{predicate} SETTINGS {settings}",
+                query_id=query_id,
+                timeout=90,
             )
+            node.query(f"SYSTEM WAIT FAILPOINT {stage} PAUSE", timeout=60)
             before = tuple(
                 int(value)
                 for value in node.query(
                     f"SELECT {events} FROM system.processes {query_filter}"
                 ).split()
             )
+            if cancel == "kill":
+                node.query(f"KILL QUERY {query_filter} ASYNC")
+            assert_eq_with_retry(
+                node, f"SELECT is_cancelled FROM system.processes {query_filter}", "1"
+            )
         finally:
-            node.query(f"SYSTEM DISABLE FAILPOINT {stage}")
+            for failpoint in reversed(failpoints):
+                node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
         answer, error = request.get_answer_and_error()
         assert not answer, answer
         expected_code = "QUERY_WAS_CANCELLED" if cancel == "kill" else "TIMEOUT_EXCEEDED"
@@ -497,8 +514,16 @@ def test_select_s3_read_cancellation(cluster, broken_s3, stage, cancel, extra_se
         assert after[:2] == before[:2]
         if stage == "merge_tree_read_after_refine":
             assert after[2] == before[2]
-        elif stage == "s3_read_before_retry_get":
-            assert before[:2] == (1, 1)
+        elif retry_error:
+            assert before[:2] == (int(retry_error == "SlowDown"), 1)
+            error_message = "Slow Down." if retry_error == "SlowDown" else "The provided token has expired."
+            assert int(
+                node.query(
+                    "SELECT count() FROM system.text_log "
+                    f"{query_filter} AND startsWith(message, 'Caught exception while reading S3 object.') "
+                    f"AND position(message, '{error_message}') > 0"
+                )
+            ), f"{retry_error} was not recorded before cancellation"
         else:
             assert before[:2] == (0, 0)
             assert before[3 if compact else 2] > 0
