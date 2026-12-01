@@ -351,7 +351,7 @@ def test_select_s3_cancel_before_async_marks_load(cluster):
         CREATE TABLE {cache_name} (key UInt64, value UInt64)
         ENGINE = MergeTree ORDER BY key
         SETTINGS disk = disk(type = cache, name = '{cache_name}', path = '{cache_name}', disk = 's3',
-            max_size = '8Mi', max_file_segment_size = '1Mi',
+            max_size = '8Mi', max_file_segment_size = '1Mi', boundary_alignment = '1Mi',
             background_download_threads = 0, cache_on_write_operations = 0),
             min_bytes_for_wide_part = 0
     """)
