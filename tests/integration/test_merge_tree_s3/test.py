@@ -142,7 +142,8 @@ def broken_s3(init_broken_s3):
 
 
 
-def test_select_s3_filesystem_cache_downloader_handoff(cluster):
+@pytest.mark.parametrize("next_owner", ["select", "cancelled-select", "background"])
+def test_select_s3_filesystem_cache_downloader_handoff(cluster, next_owner):
     node = cluster.instances["node"]
     cache_name = f"s3_handoff_{uuid.uuid4().hex}"
     config_path = "/etc/clickhouse-server/config.d/s3_handoff.xml"
@@ -165,7 +166,7 @@ def test_select_s3_filesystem_cache_downloader_handoff(cluster):
             ENGINE = MergeTree ORDER BY key
             SETTINGS disk = disk(type = cache, name = '{cache_name}', path = '{cache_name}', disk = 's3',
                 max_size = '8Mi', max_file_segment_size = '1Mi', boundary_alignment = '1Mi',
-                background_download_threads = 0, cache_on_write_operations = 0),
+                background_download_threads = {int(next_owner == "background")}, cache_on_write_operations = 0),
                 min_bytes_for_wide_part = 0, index_granularity = 8192,
                 min_compress_block_size = 65536, max_compress_block_size = 65536
         """)
@@ -190,16 +191,40 @@ def test_select_s3_filesystem_cache_downloader_handoff(cluster):
             node.query(f"KILL QUERY WHERE query_id='{first_id}' ASYNC")
             assert_eq_with_retry(node, f"SELECT is_cancelled FROM system.processes WHERE query_id='{first_id}'", "1")
 
-            assert node.query(
-                f"SELECT sum(value) FROM {cache_name} WHERE key >= 8192 AND key < 8292 SETTINGS {read_settings}",
-                query_id=second_id,
-            ).strip() == str(sum(range(8192, 8292)))
-            assert int(node.query(f"SELECT downloaded_size {segment} AND key='{cache_key}'")) > int(downloaded)
-            node.query("SYSTEM FLUSH LOGS query_log")
-            assert int(node.query(
-                "SELECT ProfileEvents['S3GetObject'] FROM system.query_log "
-                f"WHERE query_id='{second_id}' AND type='QueryFinish'"
-            )) > 0
+            next_query = f"SELECT sum(value) FROM {cache_name} WHERE key >= 8192 AND key < 8292 SETTINGS {read_settings}"
+            if next_owner == "cancelled-select":
+                gate = "s3_read_before_first_get"
+                node.query(f"SYSTEM ENABLE FAILPOINT {gate}")
+                try:
+                    second = node.get_query_request(next_query, query_id=second_id, timeout=90)
+                    node.query(f"SYSTEM WAIT FAILPOINT {gate} PAUSE", timeout=60)
+                    node.query(f"KILL QUERY WHERE query_id='{second_id}' ASYNC")
+                    assert_eq_with_retry(
+                        node, f"SELECT is_cancelled FROM system.processes WHERE query_id='{second_id}'", "1"
+                    )
+                finally:
+                    node.query(f"SYSTEM DISABLE FAILPOINT {gate}")
+                _, error = second.get_answer_and_error()
+                assert "(QUERY_WAS_CANCELLED)" in error, error
+                node.query("SYSTEM FLUSH LOGS query_log")
+                assert node.query(
+                    "SELECT ProfileEvents['S3GetObject'], ProfileEvents['ReadBufferFromS3RequestsErrors'] "
+                    f"FROM system.query_log WHERE query_id='{second_id}' AND type!='QueryStart'"
+                ).strip() == "0\t0"
+            elif next_owner == "background":
+                node.query("SYSTEM DISABLE FAILPOINT infinite_sleep")
+                assert_eq_with_retry(
+                    node, f"SELECT count() {segment} AND key='{cache_key}' AND state='DOWNLOADED'", "1"
+                )
+                assert node.query(next_query).strip() == str(sum(range(8192, 8292)))
+            else:
+                assert node.query(next_query, query_id=second_id).strip() == str(sum(range(8192, 8292)))
+                assert int(node.query(f"SELECT downloaded_size {segment} AND key='{cache_key}'")) > int(downloaded)
+                node.query("SYSTEM FLUSH LOGS query_log")
+                assert int(node.query(
+                    "SELECT ProfileEvents['S3GetObject'] FROM system.query_log "
+                    f"WHERE query_id='{second_id}' AND type='QueryFinish'"
+                )) > 0
         finally:
             node.query("SYSTEM DISABLE FAILPOINT infinite_sleep")
         _, first_error = first.get_answer_and_error()

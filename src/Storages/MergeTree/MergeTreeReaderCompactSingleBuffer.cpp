@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/MergeTreeReaderCompactSingleBuffer.h>
+#include <Common/FailPoint.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
 #include <Storages/MergeTree/checkDataPart.h>
 #include <DataTypes/DataTypeArray.h>
@@ -18,6 +19,11 @@ namespace ProfileEvents
 namespace DB
 {
 
+namespace FailPoints
+{
+    extern const char merge_tree_reader_pause_before_report_broken[];
+}
+
 size_t MergeTreeReaderCompactSingleBuffer::readRows(
     size_t from_mark,
     size_t current_range_last_mark,
@@ -34,6 +40,7 @@ try
 }
 catch (...)
 {
+    FailPointInjection::pauseFailPoint(FailPoints::merge_tree_reader_pause_before_report_broken);
     if (!isRetryableException(std::current_exception()) && !isQueryCancellation(std::current_exception()))
         data_part_info_for_read->reportBroken();
 
@@ -159,6 +166,7 @@ try
 }
 catch (...)
 {
+    FailPointInjection::pauseFailPoint(FailPoints::merge_tree_reader_pause_before_report_broken);
     if (!isRetryableException(std::current_exception()) && !isQueryCancellation(std::current_exception()))
         data_part_info_for_read->reportBroken();
     throw;

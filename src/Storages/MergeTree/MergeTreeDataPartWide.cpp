@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/IMergedBlockOutputStream.h>
+#include <Common/FailPoint.h>
 #include <Storages/MergeTree/MergeTreeDataPartWide.h>
 #include <Storages/MergeTree/MergeTreeReaderWide.h>
 #include <Storages/MergeTree/MergeTreeDataPartWriterWide.h>
@@ -19,6 +20,11 @@
 
 namespace DB
 {
+
+namespace FailPoints
+{
+    extern const char check_consistency_force_marks_read[];
+}
 
 namespace Setting
 {
@@ -629,7 +635,7 @@ void MergeTreeDataPartWide::doCheckConsistency(bool require_part_metadata) const
     /// Checksums regenerated from the files on disk by `loadChecksums` describe those files as they are,
     /// so they cannot vouch for a marks file torn by a crash: check the shape of the marks files directly
     /// in that case too, as when there are no checksums at all.
-    if (!hasTrustworthyChecksums())
+    if (!hasTrustworthyChecksums() || fiu_fail(FailPoints::check_consistency_force_marks_read))
     {
         /// The marks alone do not prove that the data is there: a stream whose `.bin` file is gone entirely
         /// still has intact marks. Checksums regenerated from the files on disk would not notice it either.

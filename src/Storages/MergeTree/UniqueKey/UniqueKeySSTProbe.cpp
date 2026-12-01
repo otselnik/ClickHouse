@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/UniqueKey/UniqueKeySSTProbe.h>
+#include <Common/FailPoint.h>
 
 #include "config.h"
 
@@ -29,6 +30,11 @@
 
 namespace DB
 {
+
+namespace FailPoints
+{
+    extern const char unique_key_sst_before_read[];
+}
 
 namespace ErrorCodes
 {
@@ -94,6 +100,7 @@ namespace
                 }
                 n = std::min(n, static_cast<size_t>(file_size - offset));
 
+                FailPointInjection::pauseFailPoint(FailPoints::unique_key_sst_before_read);
                 size_t bytes_read = buffer->readBigAt(scratch, n, offset, {});
                 *result = rocksdb::Slice(scratch, bytes_read);
                 return rocksdb::IOStatus::OK();

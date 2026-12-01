@@ -163,6 +163,8 @@ namespace ErrorCodes
 
 namespace FailPoints
 {
+    extern const char load_projection_before_metadata_read[];
+    extern const char check_consistency_before_marks_read[];
     extern const char remove_merge_tree_part_delay[];
     extern const char merge_tree_load_statistics_throw[];
 }
@@ -2010,6 +2012,7 @@ void IMergeTreeDataPart::loadProjections(
 
                 try
                 {
+                    FailPointInjection::pauseFailPoint(FailPoints::load_projection_before_metadata_read);
                     if (only_metadata)
                     {
                         /// The metadata-only path does not go through `loadColumnsChecksumsIndexes`, so
@@ -3659,6 +3662,7 @@ void IMergeTreeDataPart::checkDataFileCoversMarks(
         /*load_marks_threadpool=*/ nullptr,
         num_columns_in_mark,
         storage.getContext()->getSettingsRef()[Setting::use_streaming_marks_compression]);
+    FailPointInjection::pauseFailPoint(FailPoints::check_consistency_before_marks_read);
     auto marks = marks_loader.loadMarks();
 
     /// The marks of all columns of a compact part point into the same file, so take the farthest one.

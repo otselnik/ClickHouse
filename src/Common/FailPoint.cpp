@@ -115,6 +115,22 @@ static struct InitFiu
     PAUSEABLE(marks_loader_before_async_load) \
     PAUSEABLE(s3_get_object_after_error_response) \
     PAUSEABLE(s3_read_after_body_error) \
+    PAUSEABLE_ONCE(check_data_part_before_projection_read) \
+    PAUSEABLE_ONCE(check_data_part_before_serialization_read) \
+    PAUSEABLE_ONCE(load_data_part_before_metadata_read) \
+    PAUSEABLE_ONCE(load_projection_before_metadata_read) \
+    PAUSEABLE_ONCE(check_consistency_before_marks_read) \
+    PAUSEABLE_ONCE(vector_similarity_index_before_read) \
+    PAUSEABLE_ONCE(unique_key_sst_before_read) \
+    PAUSEABLE_ONCE(unique_key_before_index_rebuild) \
+    PAUSEABLE_ONCE(restore_part_before_metadata_read) \
+    PAUSEABLE_ONCE(merge_tree_reader_pause_before_report_broken) \
+    PAUSEABLE_ONCE(merge_tree_sink_after_commit_part) \
+    PAUSEABLE_ONCE(mt_mutation_pause_after_part_rename) \
+    PAUSEABLE_ONCE(merge_tree_outdated_parts_loading_cancelled) \
+    REGULAR(check_consistency_force_marks_read) \
+    REGULAR(unique_key_sst_force_corruption) \
+    ONCE(query_status_cancel_with_injected_exception) \
     REGULAR(s3_read_inject_etag_mismatch) \
     REGULAR(file_read_inject_version_token_mismatch) \
     REGULAR(file_read_corrupt_data_without_direct_io) \

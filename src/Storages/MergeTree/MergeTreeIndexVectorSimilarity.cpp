@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/MergeTreeIndexVectorSimilarity.h>
+#include <Common/FailPoint.h>
 
 #if USE_USEARCH
 
@@ -45,6 +46,11 @@ namespace ProfileEvents
 
 namespace DB
 {
+
+namespace FailPoints
+{
+    extern const char vector_similarity_index_before_read[];
+}
 
 namespace Setting
 {
@@ -160,6 +166,7 @@ void USearchIndexWithSerialization::serialize(WriteBuffer & ostr) const
 
 void USearchIndexWithSerialization::deserialize(ReadBuffer & istr)
 {
+    FailPointInjection::pauseFailPoint(FailPoints::vector_similarity_index_before_read);
     auto callback = [&istr](void * from, size_t n)
     {
         /// USearch may call callback from noexcept function
