@@ -116,7 +116,7 @@ public:
     void setIOSchedulingSettings(const IOSchedulingSettings & io_scheduling) override;
 
 private:
-    std::unique_ptr<S3::ReadBufferFromGetObjectResult> initialize(size_t attempt);
+    std::unique_ptr<S3::ReadBufferFromGetObjectResult> initialize(size_t attempt, bool & checking_request_cancellation);
 
     /// If true, if we destroy impl now, no work was wasted. Just for metrics.
     bool atEndOfRequestedRangeGuess();
@@ -127,7 +127,8 @@ private:
 
     size_t getObjectSizeFromS3() const;
 
-    Aws::S3::Model::GetObjectResult sendRequest(size_t attempt, size_t range_begin, std::optional<size_t> range_end_incl) const;
+    Aws::S3::Model::GetObjectResult sendRequest(
+        size_t attempt, size_t range_begin, std::optional<size_t> range_end_incl, bool & checking_request_cancellation) const;
 
     ReadSettings read_settings;
 

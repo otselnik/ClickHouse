@@ -12,6 +12,7 @@
 #include <IO/WriteHelpers.h>
 #include <IO/S3/getObjectInfo.h>
 #include <IO/S3/Requests.h>
+#include <Interpreters/ProcessList.h>
 
 #include <aws/core/http/HttpResponse.h>
 
@@ -58,6 +59,8 @@ namespace FailPoints
 {
     extern const char s3_read_buffer_throw_expired_token[];
     extern const char s3_send_request_throw_expired_token[];
+    extern const char s3_read_before_first_get[];
+    extern const char s3_read_before_retry_get[];
     extern const char s3_read_inject_etag_mismatch[];
 }
 
@@ -206,6 +209,7 @@ bool ReadBufferFromS3::nextImpl()
     for (size_t attempt = 1; !next_result; ++attempt)
     {
         bool last_attempt = attempt >= request_settings[S3RequestSetting::max_single_read_retries];
+        bool checking_request_cancellation = false;
 
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ReadBufferFromS3Microseconds);
 
@@ -213,7 +217,7 @@ bool ReadBufferFromS3::nextImpl()
         {
             if (!impl)
             {
-                impl = initialize(attempt);
+                impl = initialize(attempt, checking_request_cancellation);
 
                 if (use_external_buffer)
                 {
@@ -234,7 +238,7 @@ bool ReadBufferFromS3::nextImpl()
         }
         catch (...)
         {
-            if (!processException(getPosition(), attempt) || last_attempt)
+            if (checking_request_cancellation || !processException(getPosition(), attempt) || last_attempt)
                 throw;
 
             /// Drop the failed request before pausing. Its connection is of no use to this buffer
@@ -309,6 +313,7 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
     for (size_t attempt = 1; n > 0; ++attempt)
     {
         bool last_attempt = attempt >= request_settings[S3RequestSetting::max_single_read_retries];
+        bool checking_request_cancellation = false;
         size_t bytes_copied = 0;
         Stopwatch request_watch{CLOCK_MONOTONIC};
         bool metrics_observed = false;
@@ -328,7 +333,7 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
 
         try
         {
-            result = sendRequest(attempt, range_begin, range_begin + n - 1);
+            result = sendRequest(attempt, range_begin, range_begin + n - 1, checking_request_cancellation);
 
             /// The body of the response is a ReadBuffer wrapped into a stream, because the AWS
             /// SDK accepts nothing else; read from the buffer, so that the data goes into `to`
@@ -354,6 +359,9 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
         }
         catch (...)
         {
+            if (checking_request_cancellation)
+                throw;
+
             observe_request_metrics();
 
             if (!processException(range_begin, attempt) || last_attempt)
@@ -390,8 +398,15 @@ bool ReadBufferFromS3::processException(size_t read_offset, size_t attempt) cons
         getCurrentExceptionMessage(/* with_stacktrace = */ false));
 
 
-    /// Throws the cancellation cause, and is a no-op off-query, so an ordinary network error still retries.
-    CurrentThread::checkIfNotCancelled();
+    /// Keep the failure from an in-flight query-owned read if cancellation races with it.
+    /// Use the thread-local cancellation hook for callers without an explicit query owner.
+    if (const auto & query_status = read_settings.remote_fs_settings.query_read_cancellation)
+    {
+        if (query_status->isKilled())
+            return false;
+    }
+    else
+        CurrentThread::checkIfNotCancelled();
 
     if (auto * s3_exception = current_exception_cast<S3Exception *>())
     {
@@ -575,7 +590,7 @@ bool ReadBufferFromS3::atEndOfRequestedRangeGuess()
     return false;
 }
 
-std::unique_ptr<S3::ReadBufferFromGetObjectResult> ReadBufferFromS3::initialize(size_t attempt)
+std::unique_ptr<S3::ReadBufferFromGetObjectResult> ReadBufferFromS3::initialize(size_t attempt, bool & checking_request_cancellation)
 {
     stop_reason = "";
     release_reason = "";
@@ -616,13 +631,14 @@ std::unique_ptr<S3::ReadBufferFromGetObjectResult> ReadBufferFromS3::initialize(
     }
 
     Stopwatch watch{CLOCK_MONOTONIC};
-    auto read_result = sendRequest(attempt, offset, right_offset);
+    auto read_result = sendRequest(attempt, offset, right_offset, checking_request_cancellation);
 
     size_t buffer_size = use_external_buffer ? 0 : read_settings.remote_fs_settings.buffer_size;
     return std::make_unique<S3::ReadBufferFromGetObjectResult>(std::move(read_result), buffer_size, std::move(watch));
 }
 
-Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, size_t range_begin, std::optional<size_t> range_end_incl) const
+Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(
+    size_t attempt, size_t range_begin, std::optional<size_t> range_end_incl, bool & checking_request_cancellation) const
 {
     S3::GetObjectRequest req;
     req.SetBucket(bucket);
@@ -652,6 +668,20 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
             bucket, key, version_id.empty() ? "Latest" : version_id, range_begin);
     }
 
+    if (client_ptr->isClientForDisk() && FailPointInjection::hasAnyFailPointBeenRegistered())
+        FailPointInjection::pauseFailPoint(attempt == 1 ? FailPoints::s3_read_before_first_get : FailPoints::s3_read_before_retry_get);
+
+    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ReadBufferFromS3InitMicroseconds);
+
+    /// We do not know in advance how many bytes we are going to consume, to avoid blocking estimated it from below.
+    CurrentThread::IOSchedulingScope io_scope(read_settings.io_scheduling);
+    CurrentThread::ReadThrottlingScope read_throttling_scope(read_settings.remote_throttler);
+
+    /// Separate admission from request failures without inspecting exception codes or mutable query state in the catch.
+    checking_request_cancellation = true;
+    read_settings.remote_fs_settings.checkQueryReadCancellation();
+    checking_request_cancellation = false;
+
     ProfileEvents::increment(ProfileEvents::S3GetObject);
     if (client_ptr->isClientForDisk())
         ProfileEvents::increment(ProfileEvents::DiskS3GetObject);
@@ -668,12 +698,6 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
             Aws::S3::S3Errors::UNKNOWN,
             "Unable to parse ExceptionName: ExpiredToken Message: The provided token has expired.");
     });
-
-    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ReadBufferFromS3InitMicroseconds);
-
-    // We do not know in advance how many bytes we are going to consume, to avoid blocking estimated it from below
-    CurrentThread::IOSchedulingScope io_scope(read_settings.io_scheduling);
-    CurrentThread::ReadThrottlingScope read_throttling_scope(read_settings.remote_throttler);
 
     /// Measures time-to-first-byte: just the GetObject API call, not data transfer.
     /// Each sendRequest call is logged individually, unlike HDFS/Local which aggregate.

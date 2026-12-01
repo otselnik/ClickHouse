@@ -8,6 +8,7 @@
 #include <Storages/SelectQueryInfo.h>
 
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 
 namespace DB
 {
@@ -191,6 +192,15 @@ MergeTreeReaderSettings MergeTreeReaderSettings::createForQuery(const ContextPtr
 {
     auto result = createFromContext(context);
     result.read_in_order = query_info.input_order_info != nullptr;
+    /// The analyzers populate these for SELECT. Direct part scans can also build a
+    /// read plan, for example when rebuilding the dense UNIQUE KEY index.
+    if ((query_info.query_tree || query_info.syntax_analyzer_result)
+        && !context->isInternalQuery() && !context->isBackgroundContext())
+    {
+        auto query_status = context->getProcessListElementSafe();
+        if (query_status && query_status->getQueryKind() == IAST::QueryKind::Select)
+            result.read_settings.remote_fs_settings.query_read_cancellation = std::move(query_status);
+    }
     return result;
 }
 

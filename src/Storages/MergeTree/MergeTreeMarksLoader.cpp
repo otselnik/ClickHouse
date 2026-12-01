@@ -362,6 +362,10 @@ std::future<MarkCache::MappedPtr> MergeTreeMarksLoader::loadMarksAsync()
         }
     }
 
+    if (read_settings.remote_fs_settings.query_read_cancellation
+        && data_part_reader->getDataPartStorage()->getDiskType() == "s3")
+        read_settings.remote_fs_settings.checkQueryReadCancellation();
+
     return scheduleFromThreadPoolUnsafe<MarkCache::MappedPtr>(
         [this]() -> MarkCache::MappedPtr
         {

@@ -11,6 +11,7 @@
 #include <Common/FailPoint.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/logger_useful.h>
+#include <Interpreters/ProcessList.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/setThreadName.h>
 #include <Common/Scheduler/CurrentCPULease.h>
@@ -72,13 +73,20 @@ MergeTreePrefetchedReadPool::PrefetchedReaders::PrefetchedReaders(
     , readers(std::move(readers_))
     , prefetch_runner(pool, ThreadName::PREFETCH_READER)
 {
-    prefetch_runner.enqueueAndKeepTrack(read_prefetch.createPrefetchedTask(readers.main.get(), priority_));
+    const auto & query_status = read_prefetch.query_status;
+    auto enqueue = [&](IMergeTreeReader * reader)
+    {
+        if (!query_status || !query_status->isKilledForStorageRead())
+            prefetch_runner.enqueueAndKeepTrack(read_prefetch.createPrefetchedTask(reader, priority_));
+    };
+
+    enqueue(readers.main.get());
 
     for (const auto & reader : readers.prewhere)
-        prefetch_runner.enqueueAndKeepTrack(read_prefetch.createPrefetchedTask(reader.get(), priority_));
+        enqueue(reader.get());
 
     for (const auto & patch_reader : readers.patches)
-        prefetch_runner.enqueueAndKeepTrack(read_prefetch.createPrefetchedTask(patch_reader->getReader(), priority_));
+        enqueue(patch_reader->getReader());
 
     fiu_do_on(FailPoints::prefetched_reader_pool_failpoint,
     {
@@ -176,6 +184,13 @@ MergeTreePrefetchedReadPool::MergeTreePrefetchedReadPool(
           context_)
     , updater(std::move(updater_))
     , prefetch_threadpool(getContext()->getPrefetchThreadpool())
+    , query_status(
+          reader_settings.read_settings.remote_fs_settings.query_read_cancellation
+          && std::ranges::any_of(parts_ranges, [](const auto & part)
+          {
+              return part.data_part->getDataPartStorage().getDiskType() == "s3";
+          })
+          ? reader_settings.read_settings.remote_fs_settings.query_read_cancellation : nullptr)
     , log(getLogger(
           "MergeTreePrefetchedReadPool("
           + (parts_ranges.empty() ? "" : parts_ranges.front().data_part->storage.getStorageID().getNameForLogs()) + ")"))
@@ -196,8 +211,11 @@ std::function<void()> MergeTreePrefetchedReadPool::createPrefetchedTask(IMergeTr
     /// only inside this MergeTreePrefetchedReadPool, where read tasks are created and distributed,
     /// and we cannot block either, therefore make prefetch inside the pool and put the future
     /// into the thread task. When a thread calls getTask(), it will wait for it is not ready yet.
-    return [=, context = getContext()]() mutable
+    return [reader, priority, context = getContext(), status = query_status]
     {
+        if (status && status->isKilledForStorageRead())
+            return;
+
         /// For async read metrics in system.query_log.
         PrefetchIncrement watch(context->getAsyncReadCounters());
         reader->prefetchBeginOfRange(priority);
@@ -242,6 +260,12 @@ void MergeTreePrefetchedReadPool::startPrefetches()
 
     while (!prefetch_queue.empty())
     {
+        if (query_status && query_status->isKilledForStorageRead())
+        {
+            prefetch_queue = {};
+            return;
+        }
+
         const auto & top = prefetch_queue.top();
         createPrefetchedReadersForTask(*top.task);
 #ifndef NDEBUG

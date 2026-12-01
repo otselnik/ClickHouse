@@ -1523,6 +1523,9 @@ void MergeTreeReaderWide::deserializePrefixForAllColumnsWithPrefetch(size_t num_
 
             if (ReadBuffer * buf = getStream(/* seek_to_start = */true, substream_path, name_and_type, 0, /* seek_to_mark = */false, *column_cache, resolved))
             {
+                if (settings.read_settings.remote_fs_settings.query_read_cancellation
+                    && data_part_info_for_read->getDataPartStorage()->getDiskType() == "s3")
+                    settings.read_settings.remote_fs_settings.checkQueryReadCancellation();
                 buf->prefetch(priority);
                 streams.markPrefetched(*stream_name);
             }
@@ -1575,6 +1578,9 @@ void MergeTreeReaderWide::prefetchForColumn(
             bool seek_to_mark = !continue_reading && !read_without_marks;
             if (ReadBuffer * buf = getStream(false, substream_path, name_and_type, from_mark, seek_to_mark, cache, resolved))
             {
+                if (settings.read_settings.remote_fs_settings.query_read_cancellation
+                    && data_part_info_for_read->getDataPartStorage()->getDiskType() == "s3")
+                    settings.read_settings.remote_fs_settings.checkQueryReadCancellation();
                 buf->prefetch(priority);
                 streams.markPrefetched(*stream_name);
             }

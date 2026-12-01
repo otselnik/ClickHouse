@@ -1,6 +1,7 @@
 #include <IO/ReadSettings.h>
 #include <Common/CurrentThread.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 #include <Core/Settings.h>
 
 namespace
@@ -9,6 +10,12 @@ constexpr size_t METADATA_FILE_BUFFER_SIZE = 32768;
 }
 namespace DB
 {
+
+void RemoteFSReadSettings::checkQueryReadCancellation() const
+{
+    if (query_read_cancellation && query_read_cancellation->isKilledForStorageRead())
+        query_read_cancellation->throwIfKilled();
+}
 
 ReadSettings getReadSettings()
 {

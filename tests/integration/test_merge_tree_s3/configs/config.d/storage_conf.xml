@@ -37,6 +37,15 @@
                 <s3_max_inflight_parts_for_one_file>1</s3_max_inflight_parts_for_one_file>
                 <persistent_removal_log>true</persistent_removal_log>
             </broken_s3>
+            <s3_read_cancellation>
+                <type>s3</type>
+                <endpoint>http://resolver:8085/root/s3_read_cancellation/</endpoint>
+                <access_key_id>minio</access_key_id>
+                <secret_access_key>ClickHouse_Minio_P@ssw0rd</secret_access_key>
+                <skip_access_check>true</skip_access_check>
+                <s3_retry_attempts>0</s3_retry_attempts>
+                <s3_max_single_read_retries>3</s3_max_single_read_retries>
+            </s3_read_cancellation>
             <broken_s3_always_multi_part>
                 <type>s3</type>
                 <endpoint>http://resolver:8085/root/data/</endpoint>
@@ -151,6 +160,13 @@
                     </main>
                 </volumes>
             </broken_s3>
+            <s3_read_cancellation>
+                <volumes>
+                    <main>
+                        <disk>s3_read_cancellation</disk>
+                    </main>
+                </volumes>
+            </s3_read_cancellation>
             <broken_s3_always_multi_part>
                 <volumes>
                     <main>

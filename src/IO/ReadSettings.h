@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <memory>
 #include <base/unit.h>
 #include <Core/Defines.h>
 #include <Core/Types.h>
@@ -19,6 +20,7 @@ namespace DB
 class MMappedFileCache;
 class PageCache;
 class Context;
+class QueryStatus;
 
 /// Settings controlling reads from a remote filesystem (S3, Azure, HDFS, GCS, …).
 /// Used by the transport-level read buffers (`ReadBufferFromS3`, `ReadBufferFromHDFS`, …).
@@ -63,6 +65,12 @@ struct RemoteFSReadSettings
     /// is reported as a corrupt part on reads that validate or load parts, so only readers
     /// whose caller tolerates a cancellation exception may set it.
     bool interruptible_reads = false;
+
+    /// Query-owned MergeTree reads carry their cancellation status through worker and cache layers.
+    /// The S3 transport uses this independently of the gather-only `interruptible_reads` setting.
+    std::shared_ptr<QueryStatus> query_read_cancellation;
+
+    void checkQueryReadCancellation() const;
 };
 
 /// Settings controlling reads from the local filesystem.

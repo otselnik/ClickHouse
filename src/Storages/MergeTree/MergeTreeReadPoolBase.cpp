@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/MergeTreeReadPoolBase.h>
 
 #include <Common/SipHash.h>
+#include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
@@ -868,10 +869,21 @@ MergeTreeReadTask::Extras MergeTreeReadPoolBase::getExtras() const
     };
 }
 
+namespace FailPoints
+{
+    extern const char merge_tree_read_after_refine[];
+}
+
 MarkRanges MergeTreeReadPoolBase::refineReadRanges(const MergeTreeReadTaskInfo & info, MarkRanges ranges) const
 {
     if (!ranges_refiner || ranges.empty())
         return ranges;
+
+    const auto & remote_settings = reader_settings.read_settings.remote_fs_settings;
+    const bool check_cancellation = remote_settings.query_read_cancellation
+        && info.data_part_info->getDataPartStorage()->getDiskType() == "s3";
+    if (check_cancellation)
+        remote_settings.checkQueryReadCancellation();
 
     size_t marks_before = ranges.getNumberOfMarks();
     MarkRanges cut;
@@ -894,6 +906,12 @@ MarkRanges MergeTreeReadPoolBase::refineReadRanges(const MergeTreeReadTaskInfo &
 
     if (marks_after == 0)
         ProfileEvents::increment(ProfileEvents::ReadPoolRangeRefinerDroppedCuts);
+    else if (check_cancellation)
+    {
+        /// An interrupted index build can return the original, nonempty ranges.
+        FailPointInjection::pauseFailPoint(FailPoints::merge_tree_read_after_refine);
+        remote_settings.checkQueryReadCancellation();
+    }
 
     return refined;
 }

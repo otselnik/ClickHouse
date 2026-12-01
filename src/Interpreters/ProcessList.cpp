@@ -800,6 +800,16 @@ void QueryStatus::throwIfKilled()
     throwProperExceptionIfNeeded(limits.max_execution_time.totalMicroseconds(), 0);
 }
 
+bool QueryStatus::isKilledForStorageRead() const
+{
+    if (!is_killed.load())
+        return false;
+
+    std::lock_guard lock(cancel_mutex);
+    return cancel_reason == CancelReason::TIMEOUT
+        || (cancel_reason == CancelReason::CANCELLED_BY_USER && !cancellation_exception);
+}
+
 CancelReason QueryStatus::getCancelReason() const
 {
     std::lock_guard<std::mutex> lock(cancel_mutex);

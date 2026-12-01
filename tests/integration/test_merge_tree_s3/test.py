@@ -10,6 +10,7 @@ from helpers.cluster import ClickHouseCluster
 from helpers.config_cluster import minio_secret_key
 from helpers.config_manager import ConfigManager
 from helpers.mock_servers import start_mock_servers, start_s3_mock
+from helpers.test_tools import assert_eq_with_retry
 from helpers.utility import generate_values, replace_config
 from helpers.blobs import wait_blobs_count_synchronization
 from helpers.wait_for_helpers import (
@@ -136,6 +137,127 @@ def init_broken_s3(cluster):
 def broken_s3(init_broken_s3):
     init_broken_s3.reset()
     yield init_broken_s3
+
+
+@pytest.mark.parametrize(
+    "stage, cancel, extra_settings",
+    [
+        pytest.param("s3_read_before_first_get", "kill", "", id="wide-async-marks"),
+        pytest.param(
+            "s3_read_before_first_get",
+            "timeout",
+            "remote_filesystem_read_prefetch=0, use_reader_executor=1",
+            id="compact-reader-executor",
+        ),
+        pytest.param(
+            "s3_read_before_retry_get",
+            "kill",
+            "remote_filesystem_read_prefetch=0, load_marks_asynchronously=0, "
+            "allow_prefetched_read_pool_for_remote_filesystem=0, remote_filesystem_read_method='read'",
+            id="after-outer-backoff",
+        ),
+        pytest.param(
+            "merge_tree_read_after_refine",
+            "kill",
+            "use_skip_indexes=1, use_skip_indexes_on_data_read=1, use_indexes_refiner_in_read_pools=1",
+            id="refine-prefetched",
+        ),
+        pytest.param(
+            "merge_tree_read_after_refine",
+            "timeout",
+            "use_skip_indexes=1, use_skip_indexes_on_data_read=1, use_indexes_refiner_in_read_pools=1, "
+            "filesystem_prefetch_max_memory_usage=1",
+            id="refine-prefetch-rejected",
+        ),
+    ],
+)
+def test_select_s3_read_cancellation(cluster, broken_s3, stage, cancel, extra_settings):
+    node = cluster.instances["node"]
+    table = f"s3_read_cancellation_{uuid.uuid4().hex}"
+    query_id = uuid.uuid4().hex
+    compact = "use_reader_executor=1" in extra_settings
+    create_table(
+        node,
+        table,
+        storage_policy="s3_read_cancellation",
+        min_bytes_for_wide_part=10**9 if compact else 0,
+        min_rows_for_wide_part=10**9 if compact else 0,
+    )
+    try:
+        node.query(
+            f"INSERT INTO {table} SELECT toDate('2020-01-01'), number, toString(number) FROM numbers(4096)"
+        )
+        node.query("SYSTEM DROP MARK CACHE")
+        if stage == "s3_read_before_retry_get":
+            # The disk has no SDK retries, so one mock response reaches the outer retry loop.
+            broken_s3.setup_at_object_get(count=1, action="slow_down")
+
+        predicate = " WHERE id < 2048" if stage == "merge_tree_read_after_refine" else ""
+        settings = (
+            "max_threads=1, max_rows_to_read=0, max_rows_to_read_leaf=0, "
+            "enable_filesystem_cache=0, use_uncompressed_cache=0, use_query_condition_cache=0, "
+            "use_page_cache_for_disks_without_file_cache=0, use_statistics_for_sum_avg_aggregation=0"
+        )
+        if stage != "s3_read_before_retry_get":
+            settings += (
+                ", allow_prefetched_read_pool_for_remote_filesystem=1, "
+                "remote_filesystem_read_method='threadpool'"
+            )
+        if not compact and stage != "s3_read_before_retry_get":
+            settings += ", remote_filesystem_read_prefetch=1, load_marks_asynchronously=1"
+        if extra_settings:
+            settings += f", {extra_settings}"
+        if cancel == "timeout":
+            settings += ", max_execution_time=2, timeout_overflow_mode='throw'"
+
+        events = (
+            "ProfileEvents['S3GetObject'], ProfileEvents['ReadBufferFromS3RequestsErrors'], "
+            "ProfileEvents['BackgroundLoadingMarksTasks'], ProfileEvents['ReaderExecutorSourceRequests']"
+        )
+        query_filter = f"WHERE query_id='{query_id}'"
+        node.query(f"SYSTEM ENABLE FAILPOINT {stage}")
+        request = node.get_query_request(
+            f"SELECT sum(id) FROM {table}{predicate} SETTINGS {settings}",
+            query_id=query_id,
+            timeout=90,
+        )
+        try:
+            node.query(f"SYSTEM WAIT FAILPOINT {stage} PAUSE", timeout=60)
+            if cancel == "kill":
+                node.query(f"KILL QUERY {query_filter} ASYNC")
+            assert_eq_with_retry(
+                node, f"SELECT is_cancelled FROM system.processes {query_filter}", "1"
+            )
+            before = tuple(
+                int(value)
+                for value in node.query(
+                    f"SELECT {events} FROM system.processes {query_filter}"
+                ).split()
+            )
+        finally:
+            node.query(f"SYSTEM DISABLE FAILPOINT {stage}")
+        answer, error = request.get_answer_and_error()
+        assert not answer, answer
+        expected_code = "QUERY_WAS_CANCELLED" if cancel == "kill" else "TIMEOUT_EXCEEDED"
+        assert f"({expected_code})" in error, error
+
+        node.query("SYSTEM FLUSH LOGS")
+        after = tuple(
+            int(value)
+            for value in node.query(
+                f"SELECT {events} FROM system.query_log {query_filter} AND type!='QueryStart'"
+            ).split()
+        )
+        assert after[:2] == before[:2]
+        if stage == "merge_tree_read_after_refine":
+            assert after[2] == before[2]
+        elif stage == "s3_read_before_retry_get":
+            assert before[:2] == (1, 1)
+        else:
+            assert before[:2] == (0, 0)
+            assert before[3 if compact else 2] > 0
+    finally:
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
 
 
 def run_s3_mocks(cluster):

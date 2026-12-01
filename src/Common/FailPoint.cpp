@@ -109,6 +109,9 @@ static struct InitFiu
     REGULAR(patch_part_index_write_empty) \
     ONCE(s3_read_buffer_throw_expired_token) \
     ONCE(s3_send_request_throw_expired_token) \
+    PAUSEABLE(s3_read_before_first_get) \
+    PAUSEABLE(s3_read_before_retry_get) \
+    PAUSEABLE(merge_tree_read_after_refine) \
     REGULAR(s3_read_inject_etag_mismatch) \
     REGULAR(file_read_inject_version_token_mismatch) \
     REGULAR(file_read_corrupt_data_without_direct_io) \

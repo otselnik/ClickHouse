@@ -140,6 +140,8 @@ private:
     mutable std::mutex mutex;
     ThreadPool & prefetch_threadpool;
 
+    const std::shared_ptr<QueryStatus> query_status;
+
     PartStatistics per_part_statistics;
     TasksPerThread per_thread_tasks;
     std::priority_queue<TaskHolder> prefetch_queue; /// the smallest on top
