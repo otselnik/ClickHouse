@@ -1,6 +1,7 @@
 import ast
 import logging
 import os
+import re
 import signal
 import time
 import uuid
@@ -503,6 +504,11 @@ def test_select_s3_read_cancellation(cluster, broken_s3, stage, cancel, extra_se
         assert not answer, answer
         expected_code = "QUERY_WAS_CANCELLED" if cancel == "kill" else "TIMEOUT_EXCEEDED"
         assert f"({expected_code})" in error, error
+        if compact:
+            # Synchronous marks reach the first GET through ReaderExecutor. The timeout is
+            # already set while the reader is paused, so resuming exercises its admission check.
+            elapsed = re.search(r"Timeout exceeded: elapsed (\d+\.\d{3}) ms, maximum: 2000\.000 ms", error)
+            assert elapsed and float(elapsed[1]) > 0, error
 
         node.query("SYSTEM FLUSH LOGS")
         after = tuple(

@@ -117,7 +117,8 @@ public:
     void setReadCancellationStatus(const std::shared_ptr<QueryStatus> & query_status) override;
 
 private:
-    std::unique_ptr<S3::ReadBufferFromGetObjectResult> initialize(size_t attempt, bool & checking_request_cancellation);
+    void checkRequestCancellation(size_t attempt) const;
+    std::unique_ptr<S3::ReadBufferFromGetObjectResult> initialize(size_t attempt);
 
     /// If true, if we destroy impl now, no work was wasted. Just for metrics.
     bool atEndOfRequestedRangeGuess();
@@ -129,7 +130,7 @@ private:
     size_t getObjectSizeFromS3() const;
 
     Aws::S3::Model::GetObjectResult sendRequest(
-        size_t attempt, size_t range_begin, std::optional<size_t> range_end_incl, bool & checking_request_cancellation) const;
+        size_t attempt, size_t range_begin, std::optional<size_t> range_end_incl) const;
 
     ReadSettings read_settings;
 

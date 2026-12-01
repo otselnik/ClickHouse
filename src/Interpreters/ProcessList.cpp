@@ -797,7 +797,7 @@ void QueryStatus::throwIfKilled()
 {
     if (!is_killed.load())
         return;
-    throwProperExceptionIfNeeded(limits.max_execution_time.totalMicroseconds(), 0);
+    throwProperExceptionIfNeeded(limits.max_execution_time.totalMicroseconds(), execution_watch.elapsed());
 }
 
 bool QueryStatus::isKilledForStorageRead() const
