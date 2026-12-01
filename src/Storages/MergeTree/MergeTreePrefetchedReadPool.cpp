@@ -73,10 +73,10 @@ MergeTreePrefetchedReadPool::PrefetchedReaders::PrefetchedReaders(
     , readers(std::move(readers_))
     , prefetch_runner(pool, ThreadName::PREFETCH_READER)
 {
-    const auto & query_status = read_prefetch.query_status;
+    const auto & status = read_prefetch.query_status;
     auto enqueue = [&](IMergeTreeReader * reader)
     {
-        if (!query_status || !query_status->isKilledForStorageRead())
+        if (!status || !status->isKilledForStorageRead())
             prefetch_runner.enqueueAndKeepTrack(read_prefetch.createPrefetchedTask(reader, priority_));
     };
 
