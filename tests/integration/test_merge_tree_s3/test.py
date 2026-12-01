@@ -251,6 +251,9 @@ def test_select_s3_deserialized_replica_cancellation(cluster):
         node.query("SYSTEM DROP MARK CACHE")
 
     try:
+        # Keep the coordinator's own TCP replica from stealing the only part
+        # while the worker is still receiving its plan.
+        coordinator.query(f"SYSTEM ENABLE FAILPOINT {plan_pause}")
         worker.query(f"SYSTEM ENABLE FAILPOINT {plan_pause}")
         worker.query(f"SYSTEM ENABLE FAILPOINT {get_pause}")
         try:
@@ -276,6 +279,7 @@ def test_select_s3_deserialized_replica_cancellation(cluster):
         finally:
             worker.query(f"SYSTEM DISABLE FAILPOINT {plan_pause}")
             worker.query(f"SYSTEM DISABLE FAILPOINT {get_pause}")
+            coordinator.query(f"SYSTEM DISABLE FAILPOINT {plan_pause}")
         _, error = request.get_answer_and_error()
         assert "QUERY_WAS_CANCELLED" in error, error
         worker.query("SYSTEM FLUSH LOGS query_log")
@@ -347,7 +351,8 @@ def test_select_s3_cancel_before_async_marks_load(cluster):
         CREATE TABLE {cache_name} (key UInt64, value UInt64)
         ENGINE = MergeTree ORDER BY key
         SETTINGS disk = disk(type = cache, name = '{cache_name}', path = '{cache_name}', disk = 's3',
-            max_size = '8Mi', background_download_threads = 0, cache_on_write_operations = 0),
+            max_size = '8Mi', max_file_segment_size = '1Mi',
+            background_download_threads = 0, cache_on_write_operations = 0),
             min_bytes_for_wide_part = 0
     """)
     select = (
