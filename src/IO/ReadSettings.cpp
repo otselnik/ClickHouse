@@ -1,4 +1,5 @@
 #include <IO/ReadSettings.h>
+#include <IO/QueryReadCancellationException.h>
 #include <Common/CurrentThread.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
@@ -13,8 +14,17 @@ namespace DB
 
 void RemoteFSReadSettings::checkQueryReadCancellation() const
 {
-    if (query_read_cancellation && query_read_cancellation->isKilledForStorageRead())
+    if (!query_read_cancellation || !query_read_cancellation->isKilledForStorageRead())
+        return;
+
+    try
+    {
         query_read_cancellation->throwIfKilled();
+    }
+    catch (const Exception & exception)
+    {
+        throw QueryReadCancellationException(exception);
+    }
 }
 
 ReadSettings getReadSettings()
