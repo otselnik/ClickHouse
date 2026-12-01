@@ -114,6 +114,7 @@ public:
     std::optional<RemoteFileMetadata> getRemoteFileMetadata() const override;
 
     void setIOSchedulingSettings(const IOSchedulingSettings & io_scheduling) override;
+    void setReadCancellationStatus(const std::shared_ptr<QueryStatus> & query_status) override;
 
 private:
     std::unique_ptr<S3::ReadBufferFromGetObjectResult> initialize(size_t attempt, bool & checking_request_cancellation);

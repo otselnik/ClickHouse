@@ -143,6 +143,9 @@ struct SelectQueryInfo
     /// rebuilds from the storage alone. Kept here so that every step rebuilt from this read inherits it.
     bool parallel_replicas_coordinated_under_storage_name = false;
 
+    /// A shipped read has no analyzer state on the receiving server.
+    bool is_from_deserialized_plan = false;
+
     /// Table expression modifiers for storage
     std::optional<TableExpressionModifiers> table_expression_modifiers;
 

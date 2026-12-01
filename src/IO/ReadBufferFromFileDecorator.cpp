@@ -64,6 +64,12 @@ std::optional<Field> ReadBufferFromFileDecorator::getMetadata(const String & nam
     return std::nullopt;
 }
 
+void ReadBufferFromFileDecorator::setReadCancellationStatus(const std::shared_ptr<QueryStatus> & query_status)
+{
+    if (auto * file_impl = dynamic_cast<ReadBufferFromFileBase *>(impl.get()))
+        file_impl->setReadCancellationStatus(query_status);
+}
+
 void ReadBufferFromFileDecorator::setIOSchedulingSettings(const IOSchedulingSettings & io_scheduling)
 {
     if (auto * file_impl = dynamic_cast<ReadBufferFromFileBase *>(impl.get()))

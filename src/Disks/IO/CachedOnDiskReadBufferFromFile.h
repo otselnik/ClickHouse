@@ -43,7 +43,8 @@ public:
         std::optional<size_t> read_until_position_,
         std::shared_ptr<FilesystemCacheLog> cache_log_,
         ThrottlerPtr local_throttler_ = nullptr,
-        const IOSchedulingSettings & io_scheduling_ = {});
+        const IOSchedulingSettings & io_scheduling_ = {},
+        const std::shared_ptr<QueryStatus> & query_status_ = {});
 
     ~CachedOnDiskReadBufferFromFile() override;
 
@@ -64,6 +65,7 @@ public:
     void setReadUntilEnd() override;
 
     void setIOSchedulingSettings(const IOSchedulingSettings & io_scheduling) override;
+    void setReadCancellationStatus(const std::shared_ptr<QueryStatus> & query_status) override;
 
     String getFileName() const override { return info.source_file_path; }
 
@@ -127,6 +129,7 @@ public:
         const ThrottlerPtr local_throttler;
         /// IO scheduling links of the remote reads.
         IOSchedulingSettings io_scheduling;
+        std::shared_ptr<QueryStatus> query_status;
 
         /// Non-included range end offset.
         size_t read_until_position = 0;

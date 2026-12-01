@@ -294,6 +294,22 @@ class _ServerRuntime:
             else:
                 request_handler.write_error(404, data)
 
+    class NoSuchKeyAction:
+        def inject_error(self, request_handler):
+            request_handler.write_error(
+                404, "<Error><Code>NoSuchKey</Code><Message>Missing object for test.</Message></Error>"
+            )
+
+    class TruncatedGetAction:
+        def inject_error(self, request_handler):
+            request_handler.send_response(206)
+            request_handler.send_header("Content-Length", "65536")
+            request_handler.send_header("Connection", "close")
+            request_handler.end_headers()
+            request_handler.wfile.write(b"x")
+            request_handler.wfile.flush()
+            request_handler.close_connection = True
+
     class SlowDownAction:
         def inject_error(self, request_handler):
             data = (
@@ -448,6 +464,10 @@ class _ServerRuntime:
                 self.error_handler = _ServerRuntime.BrokenPipeAction()
             elif self.action == "redirect_to":
                 self.error_handler = _ServerRuntime.RedirectAction(*self.action_args)
+            elif self.action == "no_such_key":
+                self.error_handler = _ServerRuntime.NoSuchKeyAction()
+            elif self.action == "truncated_get":
+                self.error_handler = _ServerRuntime.TruncatedGetAction()
             elif self.action == "slow_down":
                 self.error_handler = _ServerRuntime.SlowDownAction(*self.action_args)
             elif self.action == "qps_limit_exceeded":

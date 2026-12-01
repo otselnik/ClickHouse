@@ -1,4 +1,12 @@
 <clickhouse>
+    <remote_servers>
+        <s3_plan_workers>
+            <shard>
+                <replica><host>node</host><port>9000</port></replica>
+                <replica><host>node_with_limited_disk</host><port>9000</port></replica>
+            </shard>
+        </s3_plan_workers>
+    </remote_servers>
     <s3>
         <broken_s3>
             <endpoint>http://resolver:8085/root/data/</endpoint>

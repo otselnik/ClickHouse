@@ -50,6 +50,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char marks_loader_hold_task_until_canceled[];
+    extern const char marks_loader_before_async_load[];
     extern const char merge_tree_marks_load_sync_sleep[];
 }
 
@@ -362,12 +363,13 @@ std::future<MarkCache::MappedPtr> MergeTreeMarksLoader::loadMarksAsync()
         }
     }
 
-    if (read_settings.remote_fs_settings.query_read_cancellation
-        && data_part_reader->getDataPartStorage()->getDiskType() == "s3")
+    const bool check_cancellation = read_settings.remote_fs_settings.query_read_cancellation
+        && data_part_reader->getDataPartStorage()->getDiskType() == "s3";
+    if (check_cancellation)
         read_settings.remote_fs_settings.checkQueryReadCancellation();
 
     return scheduleFromThreadPoolUnsafe<MarkCache::MappedPtr>(
-        [this]() -> MarkCache::MappedPtr
+        [this, check_cancellation]() -> MarkCache::MappedPtr
         {
             auto component_guard = Coordination::setCurrentComponent("MergeTreeMarksLoader::loadMarksAsync");
 
@@ -381,6 +383,9 @@ std::future<MarkCache::MappedPtr> MergeTreeMarksLoader::loadMarksAsync()
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
             });
 
+            if (check_cancellation)
+                FailPointInjection::pauseFailPoint(FailPoints::marks_loader_before_async_load);
+
             if (is_canceled)
             {
                 ProfileEvents::increment(ProfileEvents::LoadingMarksTasksCanceled);
@@ -393,6 +398,9 @@ std::future<MarkCache::MappedPtr> MergeTreeMarksLoader::loadMarksAsync()
                 Exception::SuppressErrorCodesScope suppress_error_codes;
                 throw Exception(ErrorCodes::ASYNC_LOAD_CANCELED, "Background task for loading marks was canceled");
             }
+
+            if (check_cancellation)
+                read_settings.remote_fs_settings.checkQueryReadCancellation();
 
             ProfileEvents::increment(ProfileEvents::BackgroundLoadingMarksTasks);
             return loadMarksSync();

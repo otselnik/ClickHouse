@@ -1,6 +1,7 @@
 import ast
 import logging
 import os
+import signal
 import time
 import uuid
 
@@ -45,6 +46,7 @@ def cluster():
         cluster.add_instance(
             "node_with_limited_disk",
             main_configs=[
+                "configs/config.xml",
                 "configs/config.d/bg_processing_pool_conf.xml",
                 "configs/config.d/blob_log.xml",
             ],
@@ -138,6 +140,220 @@ def broken_s3(init_broken_s3):
     init_broken_s3.reset()
     yield init_broken_s3
 
+
+
+def test_select_s3_filesystem_cache_downloader_handoff(cluster):
+    node = cluster.instances["node"]
+    cache_name = f"s3_handoff_{uuid.uuid4().hex}"
+    config_path = "/etc/clickhouse-server/config.d/s3_handoff.xml"
+    node.exec_in_container([
+        "sh", "-c",
+        f"printf '%s' '<clickhouse><disk_connections_soft_limit>0</disk_connections_soft_limit></clickhouse>' > {config_path}",
+    ])
+    node.query("SYSTEM RELOAD CONFIG")
+    read_settings = (
+        "max_threads=1, use_skip_indexes=0, use_reader_executor=0, remote_filesystem_read_method='read', "
+        "remote_filesystem_read_prefetch=0, load_marks_asynchronously=0, use_uncompressed_cache=0, "
+        "enable_filesystem_cache=1, filesystem_cache_prefer_bigger_buffer_size=0, "
+        "max_read_buffer_size=65536, max_read_buffer_size_remote_fs=65536, "
+        "remote_read_min_bytes_for_seek=0, use_statistics_for_sum_avg_aggregation=0"
+    )
+    first_id, second_id = uuid.uuid4().hex, uuid.uuid4().hex
+    try:
+        node.query(f"""
+            CREATE TABLE {cache_name} (key UInt64, value UInt64 CODEC(NONE))
+            ENGINE = MergeTree ORDER BY key
+            SETTINGS disk = disk(type = cache, name = '{cache_name}', path = '{cache_name}', disk = 's3',
+                max_size = '8Mi', max_file_segment_size = '1Mi', boundary_alignment = '1Mi',
+                background_download_threads = 0, cache_on_write_operations = 0),
+                min_bytes_for_wide_part = 0, index_granularity = 8192,
+                min_compress_block_size = 65536, max_compress_block_size = 65536
+        """)
+        node.query(f"INSERT INTO {cache_name} SELECT number, number FROM numbers(300000)")
+        segment = (
+            "FROM system.filesystem_cache "
+            f"WHERE cache_name='{cache_name}' AND file_segment_range_begin=0 "
+            "AND size = 1048576"
+        )
+        node.query("SYSTEM ENABLE FAILPOINT infinite_sleep")
+        try:
+            first = node.get_query_request(
+                f"SELECT value + sleep(0) FROM {cache_name} WHERE key < 100 SETTINGS {read_settings}",
+                query_id=first_id,
+                timeout=90,
+            )
+            node.query("SYSTEM WAIT FAILPOINT infinite_sleep PAUSE", timeout=60)
+            cache_key, downloaded = node.query(
+                f"SELECT key, downloaded_size {segment} AND state='PARTIALLY DOWNLOADED' ORDER BY downloaded_size DESC LIMIT 1"
+            ).split()
+            assert int(downloaded) > 0
+            node.query(f"KILL QUERY WHERE query_id='{first_id}' ASYNC")
+            assert_eq_with_retry(node, f"SELECT is_cancelled FROM system.processes WHERE query_id='{first_id}'", "1")
+
+            assert node.query(
+                f"SELECT sum(value) FROM {cache_name} WHERE key >= 8192 AND key < 8292 SETTINGS {read_settings}",
+                query_id=second_id,
+            ).strip() == str(sum(range(8192, 8292)))
+            assert int(node.query(f"SELECT downloaded_size {segment} AND key='{cache_key}'")) > int(downloaded)
+            node.query("SYSTEM FLUSH LOGS query_log")
+            assert int(node.query(
+                "SELECT ProfileEvents['S3GetObject'] FROM system.query_log "
+                f"WHERE query_id='{second_id}' AND type='QueryFinish'"
+            )) > 0
+        finally:
+            node.query("SYSTEM DISABLE FAILPOINT infinite_sleep")
+        _, first_error = first.get_answer_and_error()
+        assert "(QUERY_WAS_CANCELLED)" in first_error
+    finally:
+        node.query(f"DROP TABLE IF EXISTS {cache_name} SYNC")
+        node.exec_in_container(["rm", "-f", config_path])
+        node.query("SYSTEM RELOAD CONFIG")
+
+
+def test_select_s3_deserialized_replica_cancellation(cluster):
+    coordinator = cluster.instances["node"]
+    worker = cluster.instances["node_with_limited_disk"]
+    table = f"s3_replica_read_{uuid.uuid4().hex}"
+    initial_id = uuid.uuid4().hex
+    plan_pause = "tcp_handler_pause_before_query_plan_deserialization"
+    get_pause = "s3_read_before_first_get"
+
+    for node in (coordinator, worker):
+        create_table(node, table, min_bytes_for_wide_part=0)
+        node.query(
+            f"INSERT INTO {table} SELECT toDate('2020-01-01'), number, toString(number) FROM numbers(32768)"
+        )
+        node.query("SYSTEM DROP MARK CACHE")
+
+    try:
+        worker.query(f"SYSTEM ENABLE FAILPOINT {plan_pause}")
+        worker.query(f"SYSTEM ENABLE FAILPOINT {get_pause}")
+        try:
+            request = coordinator.get_query_request(
+                f"SELECT sum(id) FROM {table} SETTINGS "
+                "enable_parallel_replicas=2, parallel_replicas_plan_based=1, max_parallel_replicas=2, "
+                "cluster_for_parallel_replicas='s3_plan_workers', parallel_replicas_for_non_replicated_merge_tree=1, "
+                "automatic_parallel_replicas_mode=0, parallel_replicas_local_plan=0, "
+                "enable_filesystem_cache=0, load_marks_asynchronously=0, "
+                "use_statistics_for_sum_avg_aggregation=0",
+                query_id=initial_id,
+                timeout=90,
+            )
+            worker.query(f"SYSTEM WAIT FAILPOINT {plan_pause} PAUSE", timeout=60)
+            worker_id = worker.query(
+                f"SELECT query_id FROM system.processes WHERE initial_query_id='{initial_id}' AND NOT is_initial_query"
+            ).strip()
+            assert worker_id
+            worker.query(f"SYSTEM DISABLE FAILPOINT {plan_pause}")
+            worker.query(f"SYSTEM WAIT FAILPOINT {get_pause} PAUSE", timeout=60)
+            worker.query(f"KILL QUERY WHERE query_id='{worker_id}' ASYNC")
+            assert_eq_with_retry(worker, f"SELECT is_cancelled FROM system.processes WHERE query_id='{worker_id}'", "1")
+        finally:
+            worker.query(f"SYSTEM DISABLE FAILPOINT {plan_pause}")
+            worker.query(f"SYSTEM DISABLE FAILPOINT {get_pause}")
+        _, error = request.get_answer_and_error()
+        assert "QUERY_WAS_CANCELLED" in error, error
+        worker.query("SYSTEM FLUSH LOGS query_log")
+        assert worker.query(
+            "SELECT ProfileEvents['S3GetObject'], ProfileEvents['ReadBufferFromS3RequestsErrors'] "
+            f"FROM system.query_log WHERE query_id='{worker_id}' AND type!='QueryStart'"
+        ).strip() == "0\t0"
+    finally:
+        for node in (coordinator, worker):
+            node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+
+@pytest.mark.parametrize(
+    "stage, action, error_code",
+    [
+        pytest.param("s3_get_object_after_error_response", "no_such_key", "S3_ERROR", id="permanent-response"),
+        pytest.param("s3_read_after_body_error", "truncated_get", "QUERY_WAS_CANCELLED_BY_CLIENT", id="client-cancel-body"),
+    ],
+)
+def test_select_s3_failure_racing_with_cancellation(cluster, broken_s3, stage, action, error_code):
+    node = cluster.instances["node"]
+    table = f"s3_cancel_failure_{uuid.uuid4().hex}"
+    query_id = uuid.uuid4().hex
+    create_table(node, table, storage_policy="s3_read_cancellation", min_bytes_for_wide_part=0)
+    try:
+        node.query(f"INSERT INTO {table} SELECT toDate('2020-01-01'), number, toString(number) FROM numbers(4096)")
+        node.query("SYSTEM DROP MARK CACHE")
+        broken_s3.setup_at_object_get(count=1, action=action)
+        node.query(f"SYSTEM ENABLE FAILPOINT {stage}")
+        try:
+            request = node.get_query_request(
+                f"SELECT sum(id) FROM {table} SETTINGS max_threads=1, load_marks_asynchronously=0, "
+                "remote_filesystem_read_method='read', enable_filesystem_cache=0, "
+                "use_statistics_for_sum_avg_aggregation=0, s3_validate_etag_on_read=0",
+                query_id=query_id, timeout=90,
+            )
+            node.query(f"SYSTEM WAIT FAILPOINT {stage} PAUSE", timeout=60)
+            if action == "no_such_key":
+                node.query(f"KILL QUERY WHERE query_id='{query_id}' ASYNC")
+            else:
+                request.process.send_signal(signal.SIGINT)
+            assert_eq_with_retry(
+                node, f"SELECT is_cancelled FROM system.processes WHERE query_id='{query_id}'", "1"
+            )
+        finally:
+            node.query(f"SYSTEM DISABLE FAILPOINT {stage}")
+        _, error = request.get_answer_and_error()
+        node.query("SYSTEM FLUSH LOGS query_log")
+        logged_error, gets, errors = node.query(
+            "SELECT errorCodeToName(exception_code), ProfileEvents['S3GetObject'], "
+            f"ProfileEvents['ReadBufferFromS3RequestsErrors'] FROM system.query_log "
+            f"WHERE query_id='{query_id}' AND type!='QueryStart'"
+        ).split()
+        assert logged_error == error_code, error
+        assert (gets, errors) == ("1", "1")
+        if action == "no_such_key":
+            assert "Missing object for test" in error
+    finally:
+        broken_s3.reset()
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+
+def test_select_s3_cancel_before_async_marks_load(cluster):
+    node = cluster.instances["node"]
+    cache_name = f"s3_queued_marks_{uuid.uuid4().hex}"
+    stage = "marks_loader_before_async_load"
+    query_id = uuid.uuid4().hex
+    node.query(f"""
+        CREATE TABLE {cache_name} (key UInt64, value UInt64)
+        ENGINE = MergeTree ORDER BY key
+        SETTINGS disk = disk(type = cache, name = '{cache_name}', path = '{cache_name}', disk = 's3',
+            max_size = '8Mi', background_download_threads = 0, cache_on_write_operations = 0),
+            min_bytes_for_wide_part = 0
+    """)
+    select = (
+        f"SELECT sum(value) FROM {cache_name} SETTINGS max_threads=1, "
+        "enable_filesystem_cache=1, use_uncompressed_cache=0, use_statistics_for_sum_avg_aggregation=0, "
+        "remote_filesystem_read_method='read', remote_filesystem_read_prefetch=0"
+    )
+    try:
+        node.query(f"INSERT INTO {cache_name} SELECT number, number FROM numbers(4096)")
+        assert node.query(f"{select}, load_marks_asynchronously=0").strip() == str(sum(range(4096)))
+        node.query("SYSTEM DROP MARK CACHE")
+        node.query(f"SYSTEM ENABLE FAILPOINT {stage}")
+        try:
+            request = node.get_query_request(f"{select}, load_marks_asynchronously=1", query_id=query_id, timeout=90)
+            node.query(f"SYSTEM WAIT FAILPOINT {stage} PAUSE", timeout=60)
+            node.query(f"KILL QUERY WHERE query_id='{query_id}' ASYNC")
+            assert_eq_with_retry(
+                node, f"SELECT is_cancelled FROM system.processes WHERE query_id='{query_id}'", "1"
+            )
+        finally:
+            node.query(f"SYSTEM DISABLE FAILPOINT {stage}")
+        _, error = request.get_answer_and_error()
+        assert "(QUERY_WAS_CANCELLED)" in error, error
+        node.query("SYSTEM FLUSH LOGS query_log")
+        assert node.query(
+            "SELECT ProfileEvents['BackgroundLoadingMarksTasks'], ProfileEvents['LoadedMarksFiles'], "
+            f"ProfileEvents['LoadingMarksTasksCanceled'] FROM system.query_log "
+            f"WHERE query_id='{query_id}' AND type!='QueryStart'"
+        ).strip() == "0\t0\t0"
+    finally:
+        node.query(f"DROP TABLE IF EXISTS {cache_name} SYNC")
 
 @pytest.mark.parametrize(
     "stage, cancel, extra_settings",

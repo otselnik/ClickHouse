@@ -112,6 +112,9 @@ static struct InitFiu
     PAUSEABLE(s3_read_before_first_get) \
     PAUSEABLE(s3_read_before_retry_get) \
     PAUSEABLE(merge_tree_read_after_refine) \
+    PAUSEABLE(marks_loader_before_async_load) \
+    PAUSEABLE(s3_get_object_after_error_response) \
+    PAUSEABLE(s3_read_after_body_error) \
     REGULAR(s3_read_inject_etag_mismatch) \
     REGULAR(file_read_inject_version_token_mismatch) \
     REGULAR(file_read_corrupt_data_without_direct_io) \

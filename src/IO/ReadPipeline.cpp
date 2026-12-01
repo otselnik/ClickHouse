@@ -443,7 +443,8 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildGatherStage(
                 /* read_until_position */ std::nullopt,
                 cache_log,
                 captured_settings.local_throttler,
-                cache_io_scheduling);
+                cache_io_scheduling,
+                captured_settings.remote_fs_settings.query_read_cancellation);
         };
     }
 
@@ -657,6 +658,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildSingleObjectStage(con
                 cache_log = dc.cache_log,
                 throttler = settings.local_throttler,
                 cache_io_scheduling,
+                query_status = settings.remote_fs_settings.query_read_cancellation,
                 query_id
             ]() mutable -> std::unique_ptr<ReadBufferFromFileBase>
             {
@@ -673,7 +675,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildSingleObjectStage(con
                     /* allow_seeks_after_first_read */ true,
                     /* use_external_buffer */ true,
                     /* read_until_position */ std::nullopt,
-                    cache_log, throttler, cache_io_scheduling);
+                    cache_log, throttler, cache_io_scheduling, query_status);
             };
         }
 
@@ -700,7 +702,8 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildSingleObjectStage(con
             /* read_until_position */ std::nullopt,
             outermost.cache_log,
             settings.local_throttler,
-            cache_io_scheduling);
+            cache_io_scheduling,
+            settings.remote_fs_settings.query_read_cancellation);
     }
 
     /// -- Stage 1 only: Source (no cache, no DC, no gather) --

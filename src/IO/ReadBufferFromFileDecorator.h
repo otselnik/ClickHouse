@@ -32,6 +32,7 @@ public:
     std::optional<Field> getMetadata(const String & name) const override;
 
     void setIOSchedulingSettings(const IOSchedulingSettings & io_scheduling) override;
+    void setReadCancellationStatus(const std::shared_ptr<QueryStatus> & query_status) override;
 
     /// Forward positional reads so that decorators don't silently drop the capability.
     bool supportsReadAt() override { return impl->supportsReadAt(); }

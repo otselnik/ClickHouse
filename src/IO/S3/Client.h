@@ -45,6 +45,11 @@ struct ServerSideEncryptionKMSConfig
 
 #include <Common/Silk/FiberMutex.h>
 
+namespace DB
+{
+class QueryStatus;
+}
+
 namespace DB::S3
 {
 
@@ -211,7 +216,7 @@ public:
     Model::GetObjectTaggingOutcome GetObjectTagging(GetObjectTaggingRequest & request) const;
     Model::ListObjectsV2Outcome ListObjectsV2(ListObjectsV2Request & request) const;
     Model::ListObjectsOutcome ListObjects(ListObjectsRequest & request) const;
-    Model::GetObjectOutcome GetObject(GetObjectRequest & request) const;
+    Model::GetObjectOutcome GetObject(GetObjectRequest & request, const QueryStatus * query_status = nullptr) const;
 
     Model::AbortMultipartUploadOutcome AbortMultipartUpload(AbortMultipartUploadRequest & request) const;
     Model::CreateMultipartUploadOutcome CreateMultipartUpload(CreateMultipartUploadRequest & request) const;
@@ -300,7 +305,7 @@ private:
 
     template <typename RequestType, typename RequestFn>
     std::invoke_result_t<RequestFn, RequestType &>
-    doRequest(RequestType & request, RequestFn request_fn) const;
+    doRequest(RequestType & request, RequestFn request_fn, const QueryStatus * query_status = nullptr) const;
 
     template <bool IsReadMethod, typename RequestType, typename RequestFn>
     std::invoke_result_t<RequestFn, RequestType &>

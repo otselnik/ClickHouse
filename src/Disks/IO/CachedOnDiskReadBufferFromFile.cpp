@@ -116,7 +116,8 @@ CachedOnDiskReadBufferFromFile::CachedOnDiskReadBufferFromFile(
     std::optional<size_t> read_until_position_,
     std::shared_ptr<FilesystemCacheLog> cache_log_,
     ThrottlerPtr local_throttler_,
-    const IOSchedulingSettings & io_scheduling_)
+    const IOSchedulingSettings & io_scheduling_,
+    const std::shared_ptr<QueryStatus> & query_status_)
     : ReadBufferFromFileBase(
         /* buf_size */use_external_buffer_ ? 0 : remote_fs_buffer_size_,
         /* existing_memory */nullptr,
@@ -146,6 +147,7 @@ CachedOnDiskReadBufferFromFile::CachedOnDiskReadBufferFromFile(
         std::move(local_throttler_))
 {
     info.io_scheduling = io_scheduling_;
+    info.query_status = query_status_;
 
     LOG_TEST(
         log, "Cache key: {}, source file path: {}, boundary alignment: {}, "
@@ -498,6 +500,7 @@ std::shared_ptr<ReadBufferFromFileBase> getRemoteReadBuffer(
     {
         auto impl = info.implementation_buffer_creator();
         impl->setIOSchedulingSettings(info.io_scheduling);
+        impl->setReadCancellationStatus(info.query_status);
         if (impl->supportsRightBoundedReads())
             return impl;
         return std::make_unique<BoundedReadBuffer>(std::move(impl));
@@ -523,7 +526,7 @@ std::shared_ptr<ReadBufferFromFileBase> getRemoteReadBuffer(
             * Implementation buffer from segment1 is passed to segment2 once segment1 is loaded.
             */
 
-            auto remote_fs_segment_reader = file_segment.getRemoteFileReader();
+            auto remote_fs_segment_reader = file_segment.getRemoteFileReader(info.query_status);
 
             if (!remote_fs_segment_reader)
             {
@@ -540,11 +543,14 @@ std::shared_ptr<ReadBufferFromFileBase> getRemoteReadBuffer(
         case ReadType::REMOTE_FS_READ_BYPASS_CACHE:
         {
             if (info.remote_file_reader && offset == info.remote_file_reader->getFileOffsetOfBufferEnd())
+            {
+                info.remote_file_reader->setReadCancellationStatus(info.query_status);
                 return info.remote_file_reader;
+            }
 
             /// Result buffer is owned only by current buffer -- not shareable like in the case above.
             /// We cannot directly check info.remote_file_reader because of a possible race with background downloader.
-            auto reader = file_segment.extractRemoteFileReader(info.io_scheduling);
+            auto reader = file_segment.extractRemoteFileReader(info.io_scheduling, info.query_status);
             if (reader && offset == reader->getFileOffsetOfBufferEnd())
             {
                 info.remote_file_reader = reader;
@@ -1858,6 +1864,7 @@ size_t CachedOnDiskReadBufferFromFile::readBigAt(
         info.use_external_buffer, info.cache_settings, info.local_fs_buffer_size,
         /* read_until_position */range_begin + n, info.local_throttler);
     current_info.io_scheduling = info.io_scheduling;
+    current_info.query_status = info.query_status;
 
     if (info.cache_settings.temp_cache_only)
     {
@@ -2144,6 +2151,11 @@ void CachedOnDiskReadBufferFromFile::setReadUntilPosition(size_t position)
 void CachedOnDiskReadBufferFromFile::setReadUntilEnd()
 {
     setReadUntilPosition(getFileSize());
+}
+
+void CachedOnDiskReadBufferFromFile::setReadCancellationStatus(const std::shared_ptr<QueryStatus> & query_status)
+{
+    info.query_status = query_status;
 }
 
 void CachedOnDiskReadBufferFromFile::setIOSchedulingSettings(const IOSchedulingSettings & io_scheduling)

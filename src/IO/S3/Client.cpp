@@ -12,6 +12,7 @@
 #include <aws/core/utils/crypto/Hash.h>
 #include <Poco/MD5Engine.h>
 #include <Common/CurrentThread.h>
+#include <Common/FailPoint.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>
 #include <Common/Exception.h>
@@ -47,6 +48,7 @@
 #include <IO/S3/Credentials.h>
 #include <Common/JemallocNoDumpArenas.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 
 #include <Common/assert_cast.h>
 #include <Common/Base64.h>
@@ -110,6 +112,11 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int TOO_MANY_REDIRECTS;
+}
+
+namespace FailPoints
+{
+    extern const char s3_get_object_after_error_response[];
 }
 
 namespace S3
@@ -567,10 +574,10 @@ Model::ListObjectsOutcome Client::ListObjects(ListObjectsRequest & request) cons
         request, [this](Model::ListObjectsRequest & req) { return ListObjects(req); });
 }
 
-Model::GetObjectOutcome Client::GetObject(GetObjectRequest & request) const
+Model::GetObjectOutcome Client::GetObject(GetObjectRequest & request, const QueryStatus * query_status) const
 {
     return processRequestResult(
-        doRequest(request, [this](Model::GetObjectRequest & req) { return GetObject(req); }));
+        doRequest(request, [this](Model::GetObjectRequest & req) { return GetObject(req); }, query_status));
 }
 
 Model::AbortMultipartUploadOutcome Client::AbortMultipartUpload(AbortMultipartUploadRequest & request) const
@@ -774,7 +781,7 @@ Client::ComposeObjectOutcome Client::ComposeObject(ComposeObjectRequest & reques
 
 template <typename RequestType, typename RequestFn>
 std::invoke_result_t<RequestFn, RequestType &>
-Client::doRequest(RequestType & request, RequestFn request_fn) const
+Client::doRequest(RequestType & request, RequestFn request_fn, const QueryStatus * query_status) const
 {
     /// With an empty key the SDK addresses the bucket itself, e.g. `DeleteObject` becomes `DeleteBucket`.
     if constexpr (requires { request.GetKey(); })
@@ -830,9 +837,24 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         if (result.IsSuccess())
             return result;
 
-        CurrentThread::checkIfNotCancelled();
-
         const auto & error = result.GetError();
+        if constexpr (std::is_same_v<RequestType, GetObjectRequest>)
+        {
+            if (query_status)
+            {
+                const auto http_status = static_cast<int>(error.GetResponseCode());
+                if (http_status >= 400 && http_status < 600)
+                {
+                    FailPointInjection::pauseFailPoint(FailPoints::s3_get_object_after_error_response);
+                    /// A completed response is evidence from storage. Preserve it when a SQL
+                    /// cancellation prevents further attempts. A transport failure may itself be cancellation.
+                    if (query_status->isKilledForStorageRead())
+                        return result;
+                }
+            }
+        }
+
+        CurrentThread::checkIfNotCancelled();
 
         if (checkIfCredentialsChanged(error))
         {

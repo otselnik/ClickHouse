@@ -446,6 +446,8 @@ void FileSegment::resetDownloaderUnlocked(const FileSegmentGuard::Lock &)
         return;
 
     LOG_TEST(getLog(),"Resetting downloader from {}", download_data->downloader_id);
+    if (download_data->remote_file_reader)
+        download_data->remote_file_reader->setReadCancellationStatus({});
     download_data->downloader_id.clear();
 }
 
@@ -475,11 +477,14 @@ bool FileSegment::isDownloaderUnlocked(const FileSegmentGuard::Lock & lock) cons
     return getCallerId() == getDownloaderUnlocked(lock);
 }
 
-FileSegment::RemoteFileReaderPtr FileSegment::getRemoteFileReader()
+FileSegment::RemoteFileReaderPtr FileSegment::getRemoteFileReader(const std::shared_ptr<QueryStatus> & query_status)
 {
     auto lk = lock();
     assertIsDownloaderUnlocked("getRemoteFileReader", lk);
-    return download_data ? download_data->remote_file_reader : nullptr;
+    auto reader = download_data ? download_data->remote_file_reader : nullptr;
+    if (reader)
+        reader->setReadCancellationStatus(query_status);
+    return reader;
 }
 
 FileSegment::LocalCacheWriterPtr FileSegment::getLocalCacheWriter()
@@ -496,7 +501,8 @@ void FileSegment::resetRemoteFileReader()
         download_data->remote_file_reader.reset();
 }
 
-FileSegment::RemoteFileReaderPtr FileSegment::extractRemoteFileReader(const IOSchedulingSettings & io_scheduling)
+FileSegment::RemoteFileReaderPtr FileSegment::extractRemoteFileReader(
+    const IOSchedulingSettings & io_scheduling, const std::shared_ptr<QueryStatus> & query_status)
 {
     auto lk = lock();
     if (download_data && download_data->remote_file_reader
@@ -505,6 +511,7 @@ FileSegment::RemoteFileReaderPtr FileSegment::extractRemoteFileReader(const IOSc
     {
         setReaderIOSchedulingUnlocked(*download_data, io_scheduling);
         auto reader = std::move(download_data->remote_file_reader);
+        reader->setReadCancellationStatus(query_status);
         setReaderIOSchedulingUnlocked(*download_data, {});
         return reader;
     }

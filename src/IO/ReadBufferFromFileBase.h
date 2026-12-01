@@ -23,6 +23,7 @@ namespace DB
 {
 
 struct IOSchedulingSettings;
+class QueryStatus;
 
 /// A consistent snapshot of a remote object's metadata, fetched in a single request.
 struct RemoteFileMetadata
@@ -83,6 +84,9 @@ public:
     /// IO issued from now on uses the given links. An open request issued with the previous links is
     /// dropped first, so the caller must call it while the previous links are still valid.
     virtual void setIOSchedulingSettings(const IOSchedulingSettings & /*io_scheduling*/) {}
+
+    /// Rebind operation cancellation when a cached reader is handed to another downloader.
+    virtual void setReadCancellationStatus(const std::shared_ptr<QueryStatus> & /* query_status */) {}
 
 protected:
     std::optional<size_t> file_size;

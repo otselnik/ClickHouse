@@ -61,6 +61,7 @@ namespace FailPoints
     extern const char s3_send_request_throw_expired_token[];
     extern const char s3_read_before_first_get[];
     extern const char s3_read_before_retry_get[];
+    extern const char s3_read_after_body_error[];
     extern const char s3_read_inject_etag_mismatch[];
 }
 
@@ -210,6 +211,7 @@ bool ReadBufferFromS3::nextImpl()
     {
         bool last_attempt = attempt >= request_settings[S3RequestSetting::max_single_read_retries];
         bool checking_request_cancellation = false;
+        bool reading_body = false;
 
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ReadBufferFromS3Microseconds);
 
@@ -233,11 +235,14 @@ bool ReadBufferFromS3::nextImpl()
             }
 
             /// Try to read a next portion of data.
+            reading_body = true;
             next_result = impl->next();
             break;
         }
         catch (...)
         {
+            if (reading_body && read_settings.remote_fs_settings.query_read_cancellation)
+                FailPointInjection::pauseFailPoint(FailPoints::s3_read_after_body_error);
             if (checking_request_cancellation || !processException(getPosition(), attempt) || last_attempt)
                 throw;
 
@@ -398,15 +403,12 @@ bool ReadBufferFromS3::processException(size_t read_offset, size_t attempt) cons
         getCurrentExceptionMessage(/* with_stacktrace = */ false));
 
 
-    /// Keep the failure from an in-flight query-owned read if cancellation races with it.
-    /// Use the thread-local cancellation hook for callers without an explicit query owner.
-    if (const auto & query_status = read_settings.remote_fs_settings.query_read_cancellation)
-    {
-        if (query_status->isKilled())
-            return false;
-    }
-    else
-        CurrentThread::checkIfNotCancelled();
+    /// Preserve failures already returned by storage when a SQL cancellation stops a retry.
+    /// The thread-local hook still propagates client cancellation and stored worker exceptions.
+    const auto & query_status = read_settings.remote_fs_settings.query_read_cancellation;
+    if (query_status && query_status->isKilledForStorageRead())
+        return false;
+    CurrentThread::checkIfNotCancelled();
 
     if (auto * s3_exception = current_exception_cast<S3Exception *>())
     {
@@ -548,6 +550,11 @@ void ReadBufferFromS3::setReadUntilPosition(size_t position)
         }
         read_until_position = position;
     }
+}
+
+void ReadBufferFromS3::setReadCancellationStatus(const std::shared_ptr<QueryStatus> & query_status)
+{
+    read_settings.remote_fs_settings.query_read_cancellation = query_status;
 }
 
 void ReadBufferFromS3::setIOSchedulingSettings(const IOSchedulingSettings & io_scheduling)
@@ -703,7 +710,8 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(
     /// Each sendRequest call is logged individually, unlike HDFS/Local which aggregate.
     HTTPConnectionInfoScope connection_info_scope(blob_storage_log != nullptr);
     Stopwatch blob_log_watch;
-    Aws::S3::Model::GetObjectOutcome outcome = client_ptr->GetObject(req);
+    Aws::S3::Model::GetObjectOutcome outcome
+        = client_ptr->GetObject(req, read_settings.remote_fs_settings.query_read_cancellation.get());
 
     if (outcome.IsSuccess())
     {

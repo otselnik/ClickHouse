@@ -8356,6 +8356,7 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
 
     SelectQueryInfo query_info;
     query_info.table_expression_modifiers.emplace(has_final, sample_size_ratio, sample_offset_ratio);
+    query_info.is_from_deserialized_plan = true;
 
     /// The limits are not serialized, and `ISource` falls back to an empty list, so without this the byte
     /// limits and the read-speed and timeout checks would not be enforced for a read in a shipped plan

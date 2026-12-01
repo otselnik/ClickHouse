@@ -269,10 +269,11 @@ public:
     //
     // The reader typically requires its internal_buffer to be assigned from the outside before
     // calling next().
-    RemoteFileReaderPtr getRemoteFileReader();
+    RemoteFileReaderPtr getRemoteFileReader(const std::shared_ptr<QueryStatus> & query_status = {});
     LocalCacheWriterPtr getLocalCacheWriter();
 
-    RemoteFileReaderPtr extractRemoteFileReader(const IOSchedulingSettings & io_scheduling = {});
+    RemoteFileReaderPtr extractRemoteFileReader(
+        const IOSchedulingSettings & io_scheduling = {}, const std::shared_ptr<QueryStatus> & query_status = {});
 
     void resetRemoteFileReader();
 
