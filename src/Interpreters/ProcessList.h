@@ -69,6 +69,7 @@ enum CancelReason
     /// CANCELLED_BY_ERROR means that there were parallel processes/threads and some of them failed,
     /// so we cancel other processes/threads with this cancel reason.
     CANCELLED_BY_ERROR,
+    KILL_QUERY,
 };
 
 /** Information of process list element.
@@ -327,7 +328,7 @@ public:
 
     bool isKilled() const { return is_killed; }
 
-    /// Hard timeout or cancellation without a propagated client/worker exception.
+    /// Hard timeout or explicit `KILL QUERY`.
     bool isKilledForStorageRead() const;
 
     /// Returns the reason `cancelQuery` was called with, or `UNDEFINED` if the query has not been cancelled.
@@ -556,7 +557,10 @@ protected:
 
     /// An unset `expected_user_id` cancels whatever holds the key.
     CancellationCode sendCancelToQueryImpl(
-        const String & current_query_id, const String & current_user, const std::optional<UUID> & expected_user_id);
+        const String & current_query_id,
+        const String & current_user,
+        const std::optional<UUID> & expected_user_id,
+        CancelReason reason);
 
 public:
     using EntryPtr = std::shared_ptr<ProcessListEntry>;
@@ -661,7 +665,8 @@ public:
     /// Try call cancel() for input and output streams of query with specified id and user
     CancellationCode sendCancelToQuery(const String & current_query_id, const String & current_user);
     /// Cancel it only if it still belongs to `expected_user_id`, since user names are reusable.
-    CancellationCode sendCancelToQuery(const String & current_query_id, const String & current_user, const UUID & expected_user_id);
+    CancellationCode killQuery(
+        const String & current_query_id, const String & current_user, const std::optional<UUID> & expected_user_id);
     CancellationCode sendCancelToQuery(QueryStatusPtr elem);
 
     /// Remember the `BackendKeyData` pair that authenticates `CancelRequest` for a PostgreSQL

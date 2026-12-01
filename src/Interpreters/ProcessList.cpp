@@ -806,8 +806,7 @@ bool QueryStatus::isKilledForStorageRead() const
         return false;
 
     std::lock_guard lock(cancel_mutex);
-    return cancel_reason == CancelReason::TIMEOUT
-        || (cancel_reason == CancelReason::CANCELLED_BY_USER && !cancellation_exception);
+    return cancel_reason == CancelReason::TIMEOUT || cancel_reason == CancelReason::KILL_QUERY;
 }
 
 CancelReason QueryStatus::getCancelReason() const
@@ -898,7 +897,10 @@ std::optional<ProcessList::OwnQuery> ProcessList::tryGetOwnRunningQuery(const St
 
 
 CancellationCode ProcessList::sendCancelToQueryImpl(
-    const String & current_query_id, const String & current_user, const std::optional<UUID> & expected_user_id)
+    const String & current_query_id,
+    const String & current_user,
+    const std::optional<UUID> & expected_user_id,
+    CancelReason reason)
 {
     QueryStatusPtr elem;
 
@@ -930,20 +932,20 @@ CancellationCode ProcessList::sendCancelToQueryImpl(
         cancelled_cv.notify_all();
     });
 
-    return elem->cancelQuery(CancelReason::CANCELLED_BY_USER);
+    return elem->cancelQuery(reason);
 }
 
 
 CancellationCode ProcessList::sendCancelToQuery(const String & current_query_id, const String & current_user)
 {
-    return sendCancelToQueryImpl(current_query_id, current_user, {});
+    return sendCancelToQueryImpl(current_query_id, current_user, {}, CancelReason::CANCELLED_BY_USER);
 }
 
 
-CancellationCode ProcessList::sendCancelToQuery(
-    const String & current_query_id, const String & current_user, const UUID & expected_user_id)
+CancellationCode ProcessList::killQuery(
+    const String & current_query_id, const String & current_user, const std::optional<UUID> & expected_user_id)
 {
-    return sendCancelToQueryImpl(current_query_id, current_user, expected_user_id);
+    return sendCancelToQueryImpl(current_query_id, current_user, expected_user_id, CancelReason::KILL_QUERY);
 }
 
 

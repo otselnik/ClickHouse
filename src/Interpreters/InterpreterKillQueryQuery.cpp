@@ -286,9 +286,7 @@ public:
 
                 LOG_DEBUG(getLogger("KillQuery"), "Will kill query {} (synchronously)", curr_process.query_id);
 
-                auto code = curr_process.user_id
-                    ? process_list.sendCancelToQuery(curr_process.query_id, curr_process.user, *curr_process.user_id)
-                    : process_list.sendCancelToQuery(curr_process.query_id, curr_process.user);
+                auto code = process_list.killQuery(curr_process.query_id, curr_process.user, curr_process.user_id);
 
                 if (code != CancellationCode::QueryIsNotInitializedYet && code != CancellationCode::CancelSent)
                 {
@@ -380,9 +378,7 @@ BlockIO InterpreterKillQueryQuery::execute()
                     LOG_DEBUG(getLogger("KillQuery"), "Will kill query {} (asynchronously)", query_desc.query_id);
                 CancellationCode code = CancellationCode::Unknown;
                 if (!query.test)
-                    code = query_desc.user_id
-                        ? process_list.sendCancelToQuery(query_desc.query_id, query_desc.user, *query_desc.user_id)
-                        : process_list.sendCancelToQuery(query_desc.query_id, query_desc.user);
+                    code = process_list.killQuery(query_desc.query_id, query_desc.user, query_desc.user_id);
                 insertResultRow(query_desc.source_num, code, processes_block, header, res_columns);
             }
 
