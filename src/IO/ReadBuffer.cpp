@@ -99,14 +99,11 @@ std::unique_ptr<ReadBuffer> wrapReadBufferPointer(ReadBufferPtr ptr)
 
 void ReadBuffer::cancel()
 {
-    if (current_exception_cast<const QueryReadCancellationException *>())
-    {
-        canceled = true;
-        return;
-    }
-
     if (std::current_exception())
-        tryLogCurrentException(getLogger("ReadBuffer"), "ReadBuffer is canceled by the exception", LogsLevel::debug);
+    {
+        if (!current_exception_cast<const QueryReadCancellationException *>())
+            tryLogCurrentException(getLogger("ReadBuffer"), "ReadBuffer is canceled by the exception", LogsLevel::debug);
+    }
     else
         LOG_DEBUG(getLogger("ReadBuffer"), "ReadBuffer is canceled at {}", StackTrace().toString());
 
