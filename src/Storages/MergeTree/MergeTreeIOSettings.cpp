@@ -192,8 +192,8 @@ MergeTreeReaderSettings MergeTreeReaderSettings::createForQuery(const ContextPtr
 {
     auto result = createFromContext(context);
     result.read_in_order = query_info.input_order_info != nullptr;
-    /// The analyzers populate these for SELECT. Direct part scans can also build a
-    /// read plan, for example when rebuilding the dense UNIQUE KEY index.
+    /// The analyzers populate these for `SELECT`. Direct part scans can also build a
+    /// read plan, for example when rebuilding the dense `UNIQUE KEY` index.
     if ((query_info.query_tree || query_info.syntax_analyzer_result)
         && !context->isInternalQuery() && !context->isBackgroundContext())
     {
