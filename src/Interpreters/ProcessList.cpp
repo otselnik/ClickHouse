@@ -727,16 +727,18 @@ void QueryStatus::throwProperExceptionIfNeeded(const UInt64 & max_execution_time
         std::lock_guard<std::mutex> lock(cancel_mutex);
         if (is_killed)
         {
-            String additional_error_part;
-            if (elapsed_ns)
-                additional_error_part = fmt::format("elapsed {:.3f} ms, ", static_cast<double>(elapsed_ns) / 1000000ULL);
-
             if (cancel_reason == CancelReason::TIMEOUT)
+            {
+                String additional_error_part;
+                if (elapsed_ns)
+                    additional_error_part = fmt::format("elapsed {:.3f} ms, ", static_cast<double>(elapsed_ns) / 1000000ULL);
+
                 throw Exception(
                     ErrorCodes::TIMEOUT_EXCEEDED,
                     "Timeout exceeded: {}maximum: {:.3f} ms",
                     additional_error_part,
                     static_cast<double>(max_execution_time_us) / 1000);
+            }
             throwQueryWasCancelled();
         }
     }
