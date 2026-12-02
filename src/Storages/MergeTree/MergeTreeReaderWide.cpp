@@ -17,6 +17,7 @@
 #include <Common/ProfileEvents.h>
 #include <Core/UUID.h>
 #include <IO/SharedThreadPools.h>
+#include <IO/S3/ReadCancellationScope.h>
 #include <Compression/CachedCompressedReadBuffer.h>
 
 #include <algorithm>
@@ -79,6 +80,8 @@ MergeTreeReaderWide::MergeTreeReaderWide(
     , read_without_marks(
         settings.can_read_part_without_marks
         && all_mark_ranges.isOneRangeForWholePart(data_part_info_for_read->getMarksCount()))
+    , check_prefetch_cancellation(settings.read_settings.remote_fs_settings.prefetch
+        && data_part_info_for_read->getDataPartStorage()->getDiskType() == "s3" && S3::ReadCancellationScope::isSelect())
     , log(getLogger("MergeTreeReaderWide"))
 {
     /// A part read without marks has streams that cannot seek, so a granule served from the
@@ -165,6 +168,13 @@ void MergeTreeReaderWide::prefetchForAllColumns(
 {
     prefetchForColumns(priority, num_columns, from_mark, deserialize_prefixes,
         [&](size_t) -> std::optional<bool> { return continue_reading; });
+}
+
+void MergeTreeReaderWide::prefetchBuffer(ReadBuffer & buffer, Priority priority) const
+{
+    S3::ReadCancellationScope scope(check_prefetch_cancellation || S3::ReadCancellationScope::isEnabled());
+    S3::ReadCancellationScope::check();
+    buffer.prefetch(priority);
 }
 
 void MergeTreeReaderWide::prefetchForColumns(
@@ -1523,7 +1533,7 @@ void MergeTreeReaderWide::deserializePrefixForAllColumnsWithPrefetch(size_t num_
 
             if (ReadBuffer * buf = getStream(/* seek_to_start = */true, substream_path, name_and_type, 0, /* seek_to_mark = */false, *column_cache, resolved))
             {
-                buf->prefetch(priority);
+                prefetchBuffer(*buf, priority);
                 streams.markPrefetched(*stream_name);
             }
         };
@@ -1575,7 +1585,7 @@ void MergeTreeReaderWide::prefetchForColumn(
             bool seek_to_mark = !continue_reading && !read_without_marks;
             if (ReadBuffer * buf = getStream(false, substream_path, name_and_type, from_mark, seek_to_mark, cache, resolved))
             {
-                buf->prefetch(priority);
+                prefetchBuffer(*buf, priority);
                 streams.markPrefetched(*stream_name);
             }
         }

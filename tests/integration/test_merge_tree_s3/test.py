@@ -10,6 +10,7 @@ from helpers.cluster import ClickHouseCluster
 from helpers.config_cluster import minio_secret_key
 from helpers.config_manager import ConfigManager
 from helpers.mock_servers import start_mock_servers, start_s3_mock
+from helpers.test_tools import assert_eq_with_retry
 from helpers.utility import generate_values, replace_config
 from helpers.blobs import wait_blobs_count_synchronization
 from helpers.wait_for_helpers import (
@@ -196,28 +197,22 @@ def check_no_objects_after_drop(cluster, table_name="s3_test", node_name="node")
     return wait_for_delete_s3_objects(cluster, 0, timeout=30)
 
 
-@pytest.mark.parametrize(
-    "min_rows_for_wide_part,files_per_part,node_name",
-    [
-        (0, FILES_OVERHEAD_PER_PART_WIDE, "node"),
-        (8192, FILES_OVERHEAD_PER_PART_COMPACT, "node"),
-    ],
-)
 @pytest.fixture(scope="function")
-def s3_cancellation_table(cluster):
+def s3_cancellation_table(cluster, broken_s3):
     node = cluster.instances["node"]
     table = f"s3_cancellation_{uuid.uuid4().hex}"
-    create_table(node, table, min_bytes_for_wide_part=0)
+    create_table(node, table, storage_policy="broken_s3", min_rows_for_wide_part=0, min_bytes_for_wide_part=0)
     node.query(
         f"INSERT INTO {table} SELECT toDate('2020-01-01'), number, repeat('x', 1024) FROM numbers(4096)"
     )
     node.query("SYSTEM DROP MARK CACHE")
     yield node, table
+    broken_s3.reset()
     check_no_objects_after_drop(cluster, table_name=table)
 
 
 S3_CANCELLATION_SETTINGS = (
-    "max_threads=1, load_marks_asynchronously=1, use_statistics_for_sum_avg_aggregation=0, "
+    "max_threads=1, use_statistics_for_sum_avg_aggregation=0, "
     "remote_filesystem_read_method='threadpool', remote_filesystem_read_prefetch=1, "
     "filesystem_prefetches_limit=1, enable_filesystem_cache=0, use_uncompressed_cache=0, "
     "use_page_cache_for_disks_without_file_cache=0"
@@ -226,13 +221,6 @@ REFINER_SETTINGS = (
     "max_rows_to_read=0, max_rows_to_read_leaf=0, use_query_condition_cache=0, "
     "use_skip_indexes=1, use_skip_indexes_on_data_read=1, use_indexes_refiner_in_read_pools=1"
 )
-
-
-def make_s3_cancellation_query(table, predicate="", extra_settings=""):
-    settings = S3_CANCELLATION_SETTINGS
-    if extra_settings:
-        settings += f", {extra_settings}"
-    return f"SELECT sum(id) FROM {table}{predicate} SETTINGS {settings}"
 
 
 def wait_until_query_is_cancelled(node, query_id):
@@ -246,31 +234,39 @@ def wait_until_query_is_cancelled(node, query_id):
 
 
 @pytest.mark.parametrize(
-    "stage,failpoint,settings,expected_before",
+    "stage,failpoint,expected_before",
     [
-        ("timeout", "s3_prefetch_before_get_object", "load_marks_asynchronously=0", (0, 0)),
-        ("remote-worker", "s3_prefetch_before_get_object", "", (0, 0)),
-        ("refine", "prefetch_refiner_after_refine", REFINER_SETTINGS, None),
-        ("success", "s3_prefetch_after_successful_get", "load_marks_asynchronously=0", None),
-        ("retry", "s3_prefetch_before_retry", "load_marks_asynchronously=0", (1, 1)),
-        ("marks", "s3_marks_before_async_load", "allow_prefetched_read_pool_for_remote_filesystem=0", (0, 0)),
+        ("timeout", "s3_prefetch_before_get_object", (0, 0)),
+        ("remote-worker", "s3_prefetch_before_get_object", (0, 0)),
+        ("refine", "prefetch_refiner_after_refine", None),
+        ("success", "s3_prefetch_after_successful_get", None),
+        ("retry", "s3_prefetch_before_retry", (1, 1)),
+        ("region", "s3_prefetch_before_retry", (1, 0)),
+        ("marks", "s3_marks_before_async_load", (0, 0)),
     ],
 )
 def test_s3_prefetch_and_marks_cancellation(
-    s3_cancellation_table, stage, failpoint, settings, expected_before
+    s3_cancellation_table, broken_s3, stage, failpoint, expected_before
 ):
     node, table = s3_cancellation_table
     query_id = uuid.uuid4().hex
     timeout = stage == "timeout"
-    predicate = " WHERE id < 2048" if stage == "refine" else ""
-    if stage != "marks":
-        settings += ", allow_prefetched_read_pool_for_remote_filesystem=1, filesystem_prefetch_max_memory_usage='1Gi'"
+    settings = [
+        S3_CANCELLATION_SETTINGS,
+        f"allow_prefetched_read_pool_for_remote_filesystem={int(stage not in ('remote-worker', 'marks'))}",
+        f"load_marks_asynchronously={int(stage in ('refine', 'marks'))}",
+        "filesystem_prefetch_max_memory_usage='1Gi'",
+    ]
+    predicate = ""
+    if stage == "refine":
+        predicate = " WHERE id < 2048"
+        settings.append(REFINER_SETTINGS)
     if timeout:
-        settings += ", max_execution_time=2, timeout_overflow_mode='throw'"
-    query = make_s3_cancellation_query(table, predicate, settings)
+        settings.append("max_execution_time=2, timeout_overflow_mode='throw'")
+    query = f"SELECT sum(id) FROM {table}{predicate} SETTINGS {', '.join(settings)}"
     if stage == "remote-worker":
         # Warm the marks so the pause is reached by the asynchronous data read.
-        assert node.query(make_s3_cancellation_query(table)).strip()
+        assert node.query(query).strip()
     if stage == "success":
         # The wide reader loads marks, then starts the data read.
         assert node.query(query, query_id=f"{query_id}_control").strip()
@@ -283,43 +279,52 @@ def test_s3_prefetch_and_marks_cancellation(
         ) >= 2
         node.query("SYSTEM DROP MARK CACHE")
 
-    events = "ProfileEvents['S3GetObject'], ProfileEvents['ReadBufferFromS3RequestsErrors']"
+    events = (
+        "ProfileEvents['S3GetObject'], ProfileEvents['ReadBufferFromS3RequestsErrors'], "
+        "ProfileEvents['S3ReadRequestsCount']"
+    )
     inject_error = "s3_send_request_throw_expired_token"
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-        node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
-        try:
-            if stage == "retry":
-                node.query(f"SYSTEM ENABLE FAILPOINT {inject_error}")
-            future = executor.submit(node.query_and_get_answer_with_error, query, query_id=query_id)
-            node.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60)
-            if not timeout:
-                node.query(f"KILL QUERY WHERE query_id='{query_id}' ASYNC")
-            wait_until_query_is_cancelled(node, query_id)
-            before = tuple(
-                map(int, node.query(f"SELECT {events} FROM system.processes WHERE query_id='{query_id}'").split())
-            )
-            if stage == "remote-worker":
-                assert int(
-                    node.query(
-                        "SELECT ProfileEvents['RemoteFSPrefetches'] FROM system.processes "
-                        f"WHERE query_id='{query_id}'"
-                    )
-                ) > 0
-            if expected_before is not None:
-                assert before == expected_before
-            if stage == "success":
-                assert before[0] >= 1
-                assert before[1] == 0
-            node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
-            answer, error = future.result(timeout=10)
-            assert answer == ""
-            assert ("TIMEOUT_EXCEEDED" if timeout else "QUERY_WAS_CANCELLED") in error
-        finally:
-            node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
-            if stage == "retry":
-                node.query(f"SYSTEM DISABLE FAILPOINT {inject_error}")
+    node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+    try:
+        if stage == "retry":
+            node.query(f"SYSTEM ENABLE FAILPOINT {inject_error}")
+        if stage == "region":
+            broken_s3.setup_at_object_get(count=1, action="wrong_region")
+        request = node.get_query_request(query, query_id=query_id, timeout=90)
+        node.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60)
+        if not timeout:
+            node.query(f"KILL QUERY WHERE query_id='{query_id}' ASYNC")
+        wait_until_query_is_cancelled(node, query_id)
+        before = tuple(
+            map(int, node.query(f"SELECT {events} FROM system.processes WHERE query_id='{query_id}'").split())
+        )
+        if stage == "remote-worker":
+            assert int(
+                node.query(
+                    "SELECT ProfileEvents['RemoteFSPrefetches'] FROM system.processes "
+                    f"WHERE query_id='{query_id}'"
+                )
+            ) > 0
+        if expected_before is not None:
+            assert before[:2] == expected_before
+        if stage == "region":
+            assert before[2] >= 1
+        if stage == "success":
+            assert before[0] >= 1
+            assert before[1] == 0
+    finally:
+        node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        if stage == "retry":
+            node.query(f"SYSTEM DISABLE FAILPOINT {inject_error}")
 
-    node.query("SYSTEM FLUSH LOGS query_log")
+    answer, error = request.get_answer_and_error()
+    assert answer == ""
+    if stage == "region":
+        assert "Wrong signing region" in error, error
+    else:
+        assert ("TIMEOUT_EXCEEDED" if timeout else "QUERY_WAS_CANCELLED") in error, error
+
+    node.query("SYSTEM FLUSH LOGS query_log, text_log")
     after = tuple(
         map(
             int,
@@ -329,9 +334,33 @@ def test_s3_prefetch_and_marks_cancellation(
             ).split(),
         )
     )
-    assert after == before
+    if stage == "region":
+        # The first GET failed. Returning its error must not send a second HTTP request.
+        assert after == (before[0], 1, before[2])
+    else:
+        assert after == before
+
+    debug_logs, read_errors, storage_errors = map(int, node.query(
+        "SELECT count(), countIf(logger_name = 'ReadBuffer' "
+        "AND startsWith(message, 'ReadBuffer is canceled by the exception') AS read_error), "
+        "countIf(read_error AND position(message, 'Wrong signing region') > 0 "
+        "AND position(message, 'Stack trace (') > 0) "
+        f"FROM system.text_log WHERE query_id='{query_id}' AND level='Debug'"
+    ).split())
+    assert debug_logs > 0
+    if stage == "region":
+        assert storage_errors > 0
+    else:
+        assert read_errors == 0
 
 
+@pytest.mark.parametrize(
+    "min_rows_for_wide_part,files_per_part,node_name",
+    [
+        (0, FILES_OVERHEAD_PER_PART_WIDE, "node"),
+        (8192, FILES_OVERHEAD_PER_PART_COMPACT, "node"),
+    ],
+)
 def test_simple_insert_select(
     cluster, min_rows_for_wide_part, files_per_part, node_name
 ):

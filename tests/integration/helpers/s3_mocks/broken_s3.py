@@ -294,6 +294,13 @@ class _ServerRuntime:
             else:
                 request_handler.write_error(404, data)
 
+    class WrongRegionAction:
+        def inject_error(self, request_handler):
+            request_handler.write_error(
+                400, "<Error><Code>AuthorizationHeaderMalformed</Code>"
+                "<Message>Wrong signing region</Message><Region>us-east-1</Region></Error>"
+            )
+
     class SlowDownAction:
         def inject_error(self, request_handler):
             data = (
@@ -448,6 +455,8 @@ class _ServerRuntime:
                 self.error_handler = _ServerRuntime.BrokenPipeAction()
             elif self.action == "redirect_to":
                 self.error_handler = _ServerRuntime.RedirectAction(*self.action_args)
+            elif self.action == "wrong_region":
+                self.error_handler = _ServerRuntime.WrongRegionAction()
             elif self.action == "slow_down":
                 self.error_handler = _ServerRuntime.SlowDownAction(*self.action_args)
             elif self.action == "qps_limit_exceeded":

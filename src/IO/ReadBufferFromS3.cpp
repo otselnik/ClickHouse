@@ -1,4 +1,5 @@
 #include <IO/S3/ReadCancellationScope.h>
+#include <IO/QueryReadCancellationException.h>
 #include <IO/HTTPCommon.h>
 #include <IO/S3Common.h>
 #include "config.h"
@@ -245,6 +246,10 @@ bool ReadBufferFromS3::nextImpl()
             next_result = impl->next();
             break;
         }
+        catch (const QueryReadCancellationException &)
+        {
+            throw;
+        }
         catch (...)
         {
             if (!processException(getPosition(), attempt) || last_attempt)
@@ -366,6 +371,10 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
             /// Read remaining bytes after the end of the payload
             body.tryIgnore(std::numeric_limits<size_t>::max());
         }
+        catch (const QueryReadCancellationException &)
+        {
+            throw;
+        }
         catch (...)
         {
             observe_request_metrics();
@@ -403,8 +412,7 @@ bool ReadBufferFromS3::processException(size_t read_offset, size_t attempt) cons
         bucket, key, version_id.empty() ? "Latest" : version_id, read_offset, attempt, request_settings[S3RequestSetting::max_single_read_retries].value,
         getCurrentExceptionMessage(/* with_stacktrace = */ false));
 
-
-    /// Throws the cancellation cause, and is a no-op off-query, so an ordinary network error still retries.
+    /// Keep a storage failure received before cancellation.
     if (S3::ReadCancellationScope::getCancelledQuery())
         return false;
     CurrentThread::checkIfNotCancelled();

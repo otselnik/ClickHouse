@@ -1,4 +1,5 @@
 #include <IO/ReadSettings.h>
+#include <IO/QueryReadCancellationException.h>
 #include <IO/S3/ReadCancellationScope.h>
 #include <Common/ThreadStatus.h>
 #include <Interpreters/ProcessList.h>
@@ -62,7 +63,16 @@ std::shared_ptr<QueryStatus> ReadCancellationScope::getCancelledQuery(bool enabl
 void ReadCancellationScope::check(bool enabled)
 {
     if (auto status = getCancelledQuery(enabled))
-        status->throwIfKilled();
+    {
+        try
+        {
+            status->throwIfKilled();
+        }
+        catch (const Exception & e)
+        {
+            throw QueryReadCancellationException(e);
+        }
+    }
 }
 }
 

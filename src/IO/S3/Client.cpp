@@ -13,6 +13,7 @@
 #include <aws/core/utils/crypto/Hash.h>
 #include <Poco/MD5Engine.h>
 #include <Common/CurrentThread.h>
+#include <Common/FailPoint.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>
 #include <Common/Exception.h>
@@ -101,6 +102,11 @@ namespace CurrentMetrics
 
 namespace DB
 {
+namespace FailPoints
+{
+    extern const char s3_prefetch_before_retry[];
+}
+
 namespace Setting
 {
     extern const SettingsBool s3_use_adaptive_timeouts;
@@ -820,14 +826,34 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
 
     std::optional<Stopwatch> expired_token_retry_watch;
     size_t expired_token_retries = 0;
-    for (size_t attempt = 0; ; ++attempt)
+    size_t attempt = 0;
+    if constexpr (std::is_same_v<RequestType, GetObjectRequest>)
+        ReadCancellationScope::check();
+
+    for (auto result = request_fn(request); ; ++attempt)
     {
         chassert(attempt >= expired_token_retries);
         const size_t effective_redirect_attempt = attempt - expired_token_retries;
         if (effective_redirect_attempt > max_redirects)
             break;
 
-        auto result = request_fn(request);
+        if (attempt)
+        {
+            if constexpr (std::is_same_v<RequestType, GetObjectRequest>)
+            {
+                if (ReadCancellationScope::isEnabled())
+                    FailPointInjection::pauseFailPoint(FailPoints::s3_prefetch_before_retry);
+                if (ReadCancellationScope::getCancelledQuery())
+                {
+                    /// A retry can follow a blocking region lookup or credential refresh.
+                    const auto code = static_cast<int>(result.GetError().GetResponseCode());
+                    if (code >= 400 && code < 600)
+                        return result;
+                    ReadCancellationScope::check();
+                }
+            }
+            result = request_fn(request);
+        }
         if (result.IsSuccess())
             return result;
 
