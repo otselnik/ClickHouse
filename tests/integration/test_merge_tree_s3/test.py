@@ -289,6 +289,7 @@ def test_s3_prefetch_and_marks_cancellation(
         if stage == "retry":
             node.query(f"SYSTEM ENABLE FAILPOINT {inject_error}")
         if stage == "region":
+            node.query("SYSTEM DROP S3 CLIENT CACHE")
             broken_s3.setup_at_object_get(count=1, action="wrong_region")
         request = node.get_query_request(query, query_id=query_id, timeout=90)
         node.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60)
@@ -308,7 +309,7 @@ def test_s3_prefetch_and_marks_cancellation(
         if expected_before is not None:
             assert before[:2] == expected_before
         if stage == "region":
-            assert before[2] >= 1
+            assert before[2] >= 2  # The failed GET and the region lookup.
         if stage == "success":
             assert before[0] >= 1
             assert before[1] == 0

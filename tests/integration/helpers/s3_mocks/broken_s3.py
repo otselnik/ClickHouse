@@ -297,8 +297,9 @@ class _ServerRuntime:
     class WrongRegionAction:
         def inject_error(self, request_handler):
             request_handler.write_error(
+                # Omit the region so `Client::doRequest` has to run `HeadBucket`.
                 400, "<Error><Code>AuthorizationHeaderMalformed</Code>"
-                "<Message>Wrong signing region</Message><Region>us-east-1</Region></Error>"
+                "<Message>Wrong signing region</Message></Error>"
             )
 
     class SlowDownAction:
