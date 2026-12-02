@@ -69,6 +69,7 @@ enum CancelReason
     /// CANCELLED_BY_ERROR means that there were parallel processes/threads and some of them failed,
     /// so we cancel other processes/threads with this cancel reason.
     CANCELLED_BY_ERROR,
+    KILL_QUERY,
 };
 
 /** Information of process list element.
@@ -174,9 +175,7 @@ protected:
 
     mutable std::mutex cancel_mutex;
     CancelReason cancel_reason { CancelReason::UNDEFINED };
-    /// One immutable cause; each consumer gets a private copy retaining its exception origin.
     std::exception_ptr cancellation_exception TSA_GUARDED_BY(cancel_mutex);
-    UInt64 cancellation_exception_origin TSA_GUARDED_BY(cancel_mutex) = 0;
 
     /// All data to the client already had been sent.
     /// Including EndOfStream or Exception.
@@ -319,13 +318,18 @@ public:
     void markNonExemptScalarSubqueryExecuted() { executed_non_exempt_scalar_subquery.store(true, std::memory_order_relaxed); }
     bool hasExecutedNonExemptScalarSubquery() const { return executed_non_exempt_scalar_subquery.load(std::memory_order_relaxed); }
 
-    void throwProperExceptionIfNeeded(UInt64 max_execution_time_us);
+    void throwProperExceptionIfNeeded(const UInt64 & max_execution_time_us, const UInt64 & elapsed_ns);
 
     /// Cancels the current query.
     /// Optional argument `exception` allows to set an exception, a copy of which checkTimeLimit() will throw instead of "QUERY_WAS_CANCELLED".
     CancellationCode cancelQuery(CancelReason reason, std::exception_ptr exception = nullptr);
 
+    IAST::QueryKind getQueryKind() const { return query_kind; }
+
     bool isKilled() const { return is_killed; }
+
+    /// Hard timeout or explicit `KILL QUERY`.
+    bool isKilledForStorageRead() const;
 
     /// Returns the reason `cancelQuery` was called with, or `UNDEFINED` if the query has not been cancelled.
     /// Always returns `UNDEFINED` when `isKilled` is false, so consult `isKilled` first.
@@ -333,10 +337,6 @@ public:
 
     /// Throws QUERY_WAS_CANCELLED or TIMEOUT_EXCEEDED if the query has been killed
     void throwIfKilled();
-
-    /// Returns true for the original exception passed to `cancelQuery` or a private copy propagated
-    /// to a query thread, including a `TIMEOUT_EXCEEDED` exception generated for a `TIMEOUT` cancellation.
-    bool isStoredCancellationException(const std::exception_ptr & exception) const;
 
     /// Returns an entry in the ProcessList associated with this QueryStatus. The function can return nullptr.
     std::shared_ptr<ProcessListEntry> getProcessListEntry() const;
@@ -557,7 +557,10 @@ protected:
 
     /// An unset `expected_user_id` cancels whatever holds the key.
     CancellationCode sendCancelToQueryImpl(
-        const String & current_query_id, const String & current_user, const std::optional<UUID> & expected_user_id);
+        const String & current_query_id,
+        const String & current_user,
+        const std::optional<UUID> & expected_user_id,
+        CancelReason reason);
 
 public:
     using EntryPtr = std::shared_ptr<ProcessListEntry>;
@@ -662,7 +665,8 @@ public:
     /// Try call cancel() for input and output streams of query with specified id and user
     CancellationCode sendCancelToQuery(const String & current_query_id, const String & current_user);
     /// Cancel it only if it still belongs to `expected_user_id`, since user names are reusable.
-    CancellationCode sendCancelToQuery(const String & current_query_id, const String & current_user, const UUID & expected_user_id);
+    CancellationCode killQuery(
+        const String & current_query_id, const String & current_user, const std::optional<UUID> & expected_user_id);
     CancellationCode sendCancelToQuery(QueryStatusPtr elem);
 
     /// Remember the `BackendKeyData` pair that authenticates `CancelRequest` for a PostgreSQL

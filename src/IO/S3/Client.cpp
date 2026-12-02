@@ -1,3 +1,4 @@
+#include <IO/S3/ReadCancellationScope.h>
 #include <IO/S3/Client.h>
 #include <IO/S3/AwsFormat.h>
 
@@ -830,9 +831,16 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         if (result.IsSuccess())
             return result;
 
-        CurrentThread::checkIfNotCancelled();
-
         const auto & error = result.GetError();
+        if constexpr (std::is_same_v<RequestType, GetObjectRequest>)
+        {
+            /// Preserve a response from storage if cancellation prevents another attempt.
+            const auto response_code = static_cast<int>(error.GetResponseCode());
+            if (response_code >= 400 && response_code < 600 && ReadCancellationScope::getCancelledQuery())
+                return result;
+        }
+
+        CurrentThread::checkIfNotCancelled();
 
         if (checkIfCredentialsChanged(error))
         {

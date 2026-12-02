@@ -1,4 +1,7 @@
 #include <IO/ReadSettings.h>
+#include <IO/S3/ReadCancellationScope.h>
+#include <Common/ThreadStatus.h>
+#include <Interpreters/ProcessList.h>
 #include <Common/CurrentThread.h>
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
@@ -9,6 +12,59 @@ constexpr size_t METADATA_FILE_BUFFER_SIZE = 32768;
 }
 namespace DB
 {
+
+namespace S3
+{
+namespace
+{
+constinit FiberLocal<bool, FiberLocalSlot::S3_READ_CANCELLATION_ENABLED> read_cancellation_enabled;
+
+std::shared_ptr<QueryStatus> getQueryStatus()
+{
+    auto context = CurrentThread::tryGetQueryContext();
+    return context ? context->getProcessListElementSafe() : nullptr;
+}
+}
+
+ReadCancellationScope::ReadCancellationScope(bool enabled)
+    : previous(read_cancellation_enabled)
+{
+    read_cancellation_enabled = enabled;
+}
+
+ReadCancellationScope::~ReadCancellationScope()
+{
+    read_cancellation_enabled = previous;
+}
+
+bool ReadCancellationScope::isEnabled()
+{
+    return read_cancellation_enabled;
+}
+
+bool ReadCancellationScope::isSelect()
+{
+    const auto status = getQueryStatus();
+    return status && status->getQueryKind() == IAST::QueryKind::Select;
+}
+
+std::shared_ptr<QueryStatus> ReadCancellationScope::getCancelledQuery(bool enabled)
+{
+    if (!enabled || ThreadStatus::QueryCancellationBlocker::isActive())
+        return {};
+
+    auto status = getQueryStatus();
+    if (status && status->isKilledForStorageRead())
+        return status;
+    return {};
+}
+
+void ReadCancellationScope::check(bool enabled)
+{
+    if (auto status = getCancelledQuery(enabled))
+        status->throwIfKilled();
+}
+}
 
 ReadSettings getReadSettings()
 {
