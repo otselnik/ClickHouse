@@ -413,7 +413,7 @@ bool ReadBufferFromS3::processException(size_t read_offset, size_t attempt) cons
         getCurrentExceptionMessage(/* with_stacktrace = */ false));
 
     /// Keep a storage failure received before cancellation.
-    if (S3::ReadCancellationScope::getCancelledQuery())
+    if (S3::ReadCancellationScope::isCancelled())
         return false;
     CurrentThread::checkIfNotCancelled();
 

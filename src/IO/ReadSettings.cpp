@@ -7,6 +7,8 @@
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
 
+#include <memory>
+
 namespace
 {
 constexpr size_t METADATA_FILE_BUFFER_SIZE = 32768;
@@ -24,6 +26,17 @@ std::shared_ptr<QueryStatus> getQueryStatus()
 {
     auto context = CurrentThread::tryGetQueryContext();
     return context ? context->getProcessListElementSafe() : nullptr;
+}
+
+std::shared_ptr<QueryStatus> getCancelledQuery(bool enabled)
+{
+    if (!enabled || ThreadStatus::QueryCancellationBlocker::isActive())
+        return {};
+
+    auto status = getQueryStatus();
+    if (status && status->isKilledForStorageRead())
+        return status;
+    return {};
 }
 }
 
@@ -49,15 +62,9 @@ bool ReadCancellationScope::isSelect()
     return status && status->getQueryKind() == IAST::QueryKind::Select;
 }
 
-std::shared_ptr<QueryStatus> ReadCancellationScope::getCancelledQuery(bool enabled)
+bool ReadCancellationScope::isCancelled()
 {
-    if (!enabled || ThreadStatus::QueryCancellationBlocker::isActive())
-        return {};
-
-    auto status = getQueryStatus();
-    if (status && status->isKilledForStorageRead())
-        return status;
-    return {};
+    return getCancelledQuery(isEnabled()) != nullptr;
 }
 
 void ReadCancellationScope::check(bool enabled)

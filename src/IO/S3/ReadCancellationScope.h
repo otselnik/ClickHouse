@@ -1,12 +1,6 @@
 #pragma once
 
-#include <memory>
-
-namespace DB
-{
-class QueryStatus;
-
-namespace S3
+namespace DB::S3
 {
 
 /// Opt in for the duration of a prefetch or marks-loading operation.
@@ -22,12 +16,11 @@ public:
 
     static bool isEnabled();
     static bool isSelect();
-    static std::shared_ptr<QueryStatus> getCancelledQuery(bool enabled = isEnabled());
+    static bool isCancelled();
     static void check(bool enabled = isEnabled());
 
 private:
     bool previous;
 };
 
-}
 }

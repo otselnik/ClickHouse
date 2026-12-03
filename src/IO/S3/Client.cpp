@@ -843,7 +843,7 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
             {
                 if (ReadCancellationScope::isEnabled())
                     FailPointInjection::pauseFailPoint(FailPoints::s3_prefetch_before_retry);
-                if (ReadCancellationScope::getCancelledQuery())
+                if (ReadCancellationScope::isCancelled())
                 {
                     /// A retry can follow a blocking region lookup or credential refresh.
                     const auto code = static_cast<int>(result.GetError().GetResponseCode());
@@ -862,7 +862,7 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         {
             /// Preserve a response from storage if cancellation prevents another attempt.
             const auto response_code = static_cast<int>(error.GetResponseCode());
-            if (response_code >= 400 && response_code < 600 && ReadCancellationScope::getCancelledQuery())
+            if (response_code >= 400 && response_code < 600 && ReadCancellationScope::isCancelled())
                 return result;
         }
 
